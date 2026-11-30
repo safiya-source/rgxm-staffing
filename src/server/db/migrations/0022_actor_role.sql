@@ -1,0 +1,1 @@
+ALTER TYPE "public"."field_role" ADD VALUE IF NOT EXISTS 'AC';

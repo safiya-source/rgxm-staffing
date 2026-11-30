@@ -252,9 +252,10 @@ export const IMPORT_COLUMNS = [
   "ch_rate",
   "ms_rate",
   "dn_rate",
+  "ac_rate",
 ] as const;
 
-const RATE_COLUMNS: Record<string, FieldRole> = { ba_rate: "BA", tl_rate: "TL", pa_rate: "PA", am_rate: "AM", ch_rate: "CH", ms_rate: "MS", dn_rate: "DN" };
+const RATE_COLUMNS: Record<string, FieldRole> = { ba_rate: "BA", tl_rate: "TL", pa_rate: "PA", am_rate: "AM", ch_rate: "CH", ms_rate: "MS", dn_rate: "DN", ac_rate: "AC" };
 
 const splitList = (v: string | undefined) =>
   (v ?? "")

@@ -349,6 +349,80 @@ export async function createAdjustment(actorId: string, input: { payableId: stri
   return db.transaction((tx) => adjustInTx(tx, actorId, input));
 }
 
+export type RateChangeResult = { mode: "rate" | "batch" | "adjustment"; amountCents: number };
+
+/**
+ * Changes the hourly rate for one shift (e.g. a raise agreed after the fact), from the timesheet.
+ *  - Not yet in a batch or billed: the booking's agreed rate is corrected (an explicit, audited
+ *    exception to the fixed snapshot) and the pay line, if any, is recalculated at the new rate,
+ *    keeping any tax decision Finance made.
+ *  - In a batch that isn't exported: the difference is added to that batch as a linked adjustment.
+ *  - Exported, billed or paid: the difference becomes a linked adjustment for the next payment.
+ */
+export async function changeShiftRate(actorId: string, bookingId: string, input: { rateCents: number; reason: string }): Promise<RateChangeResult> {
+  assertUuids([bookingId]);
+  const reason = input.reason.trim();
+  if (reason.length < 5) throw new PaymentError("Give a reason for the rate change.");
+  if (!Number.isInteger(input.rateCents) || input.rateCents <= 0 || input.rateCents > 100_000) throw new PaymentError("Enter an hourly rate like 32.50.");
+  const [ctx] = await db
+    .select({ b: bookings, timesheetId: timesheets.id })
+    .from(bookings)
+    .leftJoin(timesheets, eq(timesheets.bookingId, bookings.id))
+    .where(eq(bookings.id, bookingId));
+  if (!ctx) throw new PaymentError("Shift not found.");
+  if (!["confirmed", "completed"].includes(ctx.b.status)) throw new PaymentError("Only a confirmed or completed shift's rate can be changed.");
+  const [line] = ctx.timesheetId
+    ? await db.select().from(payableItems).where(and(eq(payableItems.timesheetId, ctx.timesheetId), eq(payableItems.category, "fee"), sql`${payableItems.status} <> 'void'`))
+    : [];
+  const current = line?.rateCents ?? ctx.b.agreedRateCents;
+  if (current === input.rateCents) throw new PaymentError("That's already the rate for this shift.");
+
+  // Already on its way to being paid: pay the difference as an adjustment.
+  if (line && (line.billId || line.status !== "pending")) {
+    if (line.status === "batched") {
+      const [item] = await db
+        .select({ batchId: paymentBatchItems.batchId, batchStatus: paymentBatches.status })
+        .from(paymentBatchItems)
+        .innerJoin(paymentBatches, eq(paymentBatches.id, paymentBatchItems.batchId))
+        .where(and(eq(paymentBatchItems.payableItemId, line.id), eq(paymentBatchItems.active, true)));
+      if (item && (item.batchStatus === "draft" || item.batchStatus === "approved")) {
+        const adj = await adjustBatchLine(actorId, { batchId: item.batchId, payableId: line.id, newRateCents: input.rateCents, reason });
+        return { mode: "batch", amountCents: adj.totalCents };
+      }
+    }
+    const amountCents = basePayCents(line.payableMinutes, input.rateCents) - line.baseCents;
+    const money = (c: number) => `$${(c / 100).toFixed(2)}`;
+    const adj = await createAdjustment(actorId, { payableId: line.id, amountCents, reason: `Rate correction ${money(line.rateCents)} to ${money(input.rateCents)}/h for ${(line.payableMinutes / 60).toFixed(2)} h: ${reason}` });
+    return { mode: "adjustment", amountCents: adj.totalCents };
+  }
+
+  // Not paid or billed yet: correct the agreed rate itself and recalculate the line.
+  return db.transaction(async (tx) => {
+    const [b] = await tx.select().from(bookings).where(eq(bookings.id, bookingId)).for("update");
+    await tx.execute(sql`select set_config('rgxm.rate_correction', 'on', true)`);
+    await tx.update(bookings).set({ agreedRateCents: input.rateCents, rateSource: "manual" }).where(eq(bookings.id, bookingId));
+    await recordAudit(
+      { actorId, action: "booking.rate_correct", entityType: "booking", entityId: bookingId, projectId: b!.projectId, before: { agreedRateCents: b!.agreedRateCents }, after: { agreedRateCents: input.rateCents }, reason },
+      tx,
+    );
+    let amountCents = 0;
+    if (line && ctx.timesheetId) {
+      const [locked] = await tx.select().from(payableItems).where(eq(payableItems.id, line.id)).for("update");
+      if (!locked || locked.status !== "pending" || locked.billId) throw new PaymentError("This shift's pay was just batched or billed. Try again to add the change as an adjustment.");
+      // Keep Finance's tax decision on the recalculated line.
+      let override: TaxOverride | undefined;
+      if (locked.taxStatus === "finance_override") {
+        const taxLines = await tx.select({ ruleId: payableTaxLines.taxRuleId }).from(payableTaxLines).where(eq(payableTaxLines.payableItemId, locked.id));
+        override = { reason: "Same tax decision as before the rate change", ruleIds: taxLines.map((t) => t.ruleId).filter((x): x is string => Boolean(x)) };
+      }
+      await voidPayable(tx, locked, actorId, `Rate changed: ${reason}`);
+      const next = await createPayableForTimesheet(tx, ctx.timesheetId, actorId, override);
+      amountCents = next.baseCents - locked.baseCents;
+    }
+    return { mode: "rate" as const, amountCents };
+  });
+}
+
 /**
  * Adjusts a line in a batch that hasn't been exported, and adds the adjustment to the same batch
  * (cancelling an approval, if any). For an hourly line, give the corrected hourly rate and the
