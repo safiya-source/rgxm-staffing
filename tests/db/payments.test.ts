@@ -91,6 +91,46 @@ describe("payables", () => {
   });
 });
 
+describe("changing a shift's rate from the timesheet", () => {
+  it("corrects the agreed rate before the hours are approved; the line is then made at the new rate", async () => {
+    const who = await person();
+    const start = new Date(Date.now() - 3 * 24 * 60 * MIN);
+    const s = await makeShift(project, start.toISOString(), new Date(start.getTime() + 8 * 60 * MIN).toISOString());
+    const b = await book(s.id, who.staffId, { agreedRateCents: 2800 });
+    await expect(pay.changeShiftRate(pm.id, b.id, { rateCents: 2800, reason: "No change" })).rejects.toThrow(/already the rate/);
+    await expect(pay.changeShiftRate(pm.id, b.id, { rateCents: 3250, reason: "ok" })).rejects.toThrow(/reason/);
+    expect(await pay.changeShiftRate(pm.id, b.id, { rateCents: 3250, reason: "Raise agreed for this event" })).toEqual({ mode: "rate", amountCents: 0 });
+    expect((await one<{ agreed_rate_cents: number; rate_source: string }>("select agreed_rate_cents, rate_source from bookings where id = $1", [b.id]))).toEqual({ agreed_rate_cents: 3250, rate_source: "manual" });
+    expect((await one<{ reason: string }>("select reason from audit_log where entity_id = $1 and action = 'booking.rate_correct'", [b.id])).reason).toBe("Raise agreed for this event");
+    // The fixed-snapshot rule still holds outside a recorded correction.
+    await expect(pool.query("update bookings set agreed_rate_cents = 9999 where id = $1", [b.id])).rejects.toThrow(/fixed once a booking is confirmed/);
+  });
+
+  it("recalculates an approved, unpaid line at the new rate", async () => {
+    const x = await approved({ rate: 2800 });
+    const res = await pay.changeShiftRate(pm.id, x.bookingId, { rateCents: 3250, reason: "Personal PA rate" });
+    expect(res).toEqual({ mode: "rate", amountCents: 3600 }); // 8 h × $4.50
+    expect(await status("payable_items", x.payable.id)).toBe("void");
+    expect(await one("select rate_cents, base_cents::int, status from payable_items where timesheet_id = $1 and status <> 'void'", [x.timesheetId])).toEqual({ rate_cents: 3250, base_cents: 26000, status: "pending" });
+  });
+
+  it("adds the difference to a draft batch, or as an adjustment once exported", async () => {
+    const x = await approved({ rate: 2800 });
+    const batch = await pay.createBatch(finance.id, { type: "contractor", payPeriodId: null, payableIds: [x.payable.id] });
+    expect(await pay.changeShiftRate(pm.id, x.bookingId, { rateCents: 3250, reason: "Personal PA rate" })).toEqual({ mode: "batch", amountCents: 3600 });
+    expect((await one<{ n: number }>("select count(*)::int n from payment_batch_items where batch_id = $1 and active", [batch.id])).n).toBe(2);
+    expect((await one<{ agreed_rate_cents: number }>("select agreed_rate_cents from bookings where id = $1", [x.bookingId])).agreed_rate_cents).toBe(2800);
+
+    const y = await approved({ rate: 2800 });
+    const b2 = await pay.createBatch(finance.id, { type: "contractor", payPeriodId: null, payableIds: [y.payable.id] });
+    await pay.approveBatch(finance.id, b2.id);
+    await pay.exportBatch(finance.id, b2.id, "csv_generic");
+    const res = await pay.changeShiftRate(pm.id, y.bookingId, { rateCents: 3000, reason: "Raise agreed after the event" });
+    expect(res).toEqual({ mode: "adjustment", amountCents: 1600 }); // 8 h × $2.00
+    expect(await one("select category, status, adjusts_payable_id from payable_items where adjusts_payable_id = $1", [y.payable.id])).toEqual({ category: "adjustment", status: "pending", adjusts_payable_id: y.payable.id });
+  });
+});
+
 describe("payment batches", () => {
   it("keep contractors, employees and demo data apart", async () => {
     const c = await approved();

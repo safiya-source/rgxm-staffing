@@ -229,6 +229,11 @@ export default async function TimesheetPage({ params }: PageProps<"/dashboard/ti
             correct: canOnProject(actor, "timesheet.correct_after_approval", scope),
             noShow: canOnProject(actor, "booking.confirm", scope),
           }}
+          pay={
+            showRates && canOnProject(actor, "compensation.record", scope) && ["confirmed", "completed"].includes(d.booking.status)
+              ? { rateCents: d.booking.agreedRateCents ?? null }
+              : null
+          }
           isOwn={d.staffUserId === viewer.userId}
         />
       </div>
