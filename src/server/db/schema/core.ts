@@ -421,6 +421,8 @@ export const projects = pgTable(
     isDemo: boolean().notNull().default(false),
     // Open shifts appear on the contractor job board (qualified, onboarded staff can apply).
     showOnJobBoard: boolean().notNull().default(true),
+    // The team's WhatsApp group invite link (created by RGXM in WhatsApp; Crew only shares it).
+    whatsappGroupUrl: text(),
     createdBy: userRef(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -746,6 +748,24 @@ export const announcements = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("announcements_project_idx").on(t.projectId, t.createdAt)],
+);
+
+// Who RGXM sent the project's WhatsApp group link to (RGXM picks the people). Resending adds a row.
+export const whatsappInvites = pgTable(
+  "whatsapp_invites",
+  {
+    id: id(),
+    projectId: uuid()
+      .notNull()
+      .references(() => projects.id),
+    staffId: uuid()
+      .notNull()
+      .references(() => staffProfiles.id),
+    inviteUrl: text().notNull(),
+    sentBy: userRef(),
+    sentAt: createdAt(),
+  },
+  (t) => [index("whatsapp_invites_project_idx").on(t.projectId, t.staffId)],
 );
 
 // One conversation per staff member per project (or a general one when project is null).
