@@ -23,6 +23,7 @@ import {
   timesheets,
   userRoles,
   users,
+  whatsappInvites,
 } from "@/server/db/schema";
 import { env } from "@/server/env";
 import { notify } from "./notify";
@@ -652,6 +653,36 @@ export const handlers: Record<string, Handler> = {
         },
       });
     }
+  },
+
+  // RGXM sent this person the project's WhatsApp group link.
+  "whatsapp.invite": async (payload, eventId) => {
+    const [w] = await db
+      .select({ staffId: whatsappInvites.staffId, inviteUrl: whatsappInvites.inviteUrl, projectName: projects.name })
+      .from(whatsappInvites)
+      .innerJoin(projects, eq(projects.id, whatsappInvites.projectId))
+      .where(eq(whatsappInvites.id, payload.inviteId as string));
+    if (!w) return;
+    const person = await staffRecipient(w.staffId);
+    await notify({
+      dedupeKey: `n:${eventId}`,
+      userId: person.userId,
+      type: "whatsapp.invite",
+      title: `Join the ${w.projectName} team WhatsApp group`,
+      body: "Tap to join the group RGXM uses for on-the-day updates.",
+      href: w.inviteUrl,
+      email: {
+        to: person.email,
+        subject: `Join the ${w.projectName} team WhatsApp group`,
+        ...detailEmail({
+          heading: `Hi ${person.name}, join the team WhatsApp group`,
+          intro: `RGXM uses a WhatsApp group for on-the-day updates for ${w.projectName}. Tap the button to join it.`,
+          details: [["Project", w.projectName]],
+          actionLabel: "Join the WhatsApp group",
+          url: w.inviteUrl,
+        }),
+      },
+    });
   },
 
   "announcement.posted": async (payload, eventId) => {
