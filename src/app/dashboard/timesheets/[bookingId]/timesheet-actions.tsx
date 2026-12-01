@@ -10,7 +10,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import type { ActionResult } from "@/lib/action-result";
 import { formatMinutes } from "@/lib/format";
-import { adjustTimesAction, approveAction, correctAction, markNoShowAction, recordAttendanceAction, sendBackAction } from "../actions";
+import { addBonusAction, adjustTimesAction, approveAction, changeRateAction, correctAction, markNoShowAction, recordAttendanceAction, sendBackAction } from "../actions";
 
 type Props = {
   bookingId: string;
@@ -24,6 +24,8 @@ type Props = {
   defaults: { start: string; end: string; breakMinutes: number; computedMinutes: number | null; payableMinutes: number | null };
   can: { prepare: boolean; approve: boolean; correct: boolean; noShow: boolean };
   isOwn: boolean;
+  /** Rate and bonus changes for this shift (people who can see rates and record compensation). */
+  pay?: { rateCents: number | null } | null;
 };
 
 const hm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
@@ -41,6 +43,8 @@ export function TimesheetActions(p: Props) {
   const [payable, setPayable] = useState(p.defaults.computedMinutes != null ? hm(p.defaults.computedMinutes) : "");
   const [payReason, setPayReason] = useState("");
   const [text, setText] = useState("");
+  const [rate, setRate] = useState({ rate: p.pay?.rateCents != null ? (p.pay.rateCents / 100).toFixed(2) : "", reason: "" });
+  const [bonus, setBonus] = useState({ amount: "", reason: "" });
   const approved = ["approved", "locked", "exported", "paid"].includes(p.status);
   const noShow = p.bookingStatus === "no_show";
 
@@ -153,6 +157,57 @@ export function TimesheetActions(p: Props) {
             <Button variant="outline" disabled={pending || !times.reason.trim()} onClick={() => run(() => adjustTimesAction(p.bookingId, { ...times, breakMinutes: Number(times.breakMinutes) }))}>
               Save times
             </Button>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {p.pay ? (
+        <Card id="pay" className="scroll-mt-20">
+          <CardHeader>
+            <CardTitle>Pay for this shift</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            <div className="grid gap-3">
+              <p className="text-sm text-muted-foreground">
+                Change their hourly rate for this shift{p.pay.rateCents != null ? ` (now $${(p.pay.rateCents / 100).toFixed(2)}/h)` : ""}. If the hours are already in a payment batch or
+                paid, the difference is added as an adjustment instead.
+              </p>
+              <div className="grid grid-cols-[8rem_1fr] gap-2">
+                <Field label="Hourly rate ($)" htmlFor="pay-rate">
+                  <Input id="pay-rate" inputMode="decimal" value={rate.rate} onChange={(e) => setRate({ ...rate, rate: e.target.value })} className="tabular-nums" />
+                </Field>
+                <Field label="Reason (required)" htmlFor="pay-rate-reason">
+                  <Input id="pay-rate-reason" value={rate.reason} onChange={(e) => setRate({ ...rate, reason: e.target.value })} placeholder="e.g. Raise agreed for this event" />
+                </Field>
+              </div>
+              <Button variant="outline" disabled={pending || !rate.rate.trim() || !rate.reason.trim()} onClick={() => run(() => changeRateAction(p.bookingId, rate))}>
+                Change rate
+              </Button>
+            </div>
+            <div className="grid gap-3 border-t pt-4">
+              <p className="text-sm text-muted-foreground">Add a bonus for this shift. It goes to the project&apos;s Allowances &amp; bonuses for approval, then is paid with their next payment.</p>
+              <div className="grid grid-cols-[8rem_1fr] gap-2">
+                <Field label="Bonus ($)" htmlFor="pay-bonus">
+                  <Input id="pay-bonus" inputMode="decimal" value={bonus.amount} onChange={(e) => setBonus({ ...bonus, amount: e.target.value })} placeholder="50.00" className="tabular-nums" />
+                </Field>
+                <Field label="Reason (required)" htmlFor="pay-bonus-reason">
+                  <Input id="pay-bonus-reason" value={bonus.reason} onChange={(e) => setBonus({ ...bonus, reason: e.target.value })} placeholder="e.g. Stayed late to help tear down" />
+                </Field>
+              </div>
+              <Button
+                variant="outline"
+                disabled={pending || !bonus.amount.trim() || !bonus.reason.trim()}
+                onClick={() =>
+                  run(async () => {
+                    const res = await addBonusAction(p.bookingId, bonus);
+                    if (res.ok) setBonus({ amount: "", reason: "" });
+                    return res;
+                  })
+                }
+              >
+                Add bonus
+              </Button>
+            </div>
           </CardContent>
         </Card>
       ) : null}

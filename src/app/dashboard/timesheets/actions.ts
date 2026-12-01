@@ -9,6 +9,8 @@ import { SeparationOfDutiesError } from "@/server/authz/permissions";
 import { db } from "@/server/db";
 import { bookings, shifts } from "@/server/db/schema";
 import * as a from "@/server/domain/attendance";
+import { CompensationError, recordCompensation } from "@/server/domain/compensation";
+import * as pay from "@/server/domain/payments";
 import { kickOutbox } from "@/server/notify/run";
 import { authorizeProject, ForbiddenError } from "@/server/session";
 
@@ -145,5 +147,58 @@ export async function markNoShowAction(bookingId: string, reason: string): Promi
     await guard(() => a.markNoShow(viewer.userId, bookingId, reason));
     refresh(bookingId);
     return { ok: true, message: "Marked as a no-show." };
+  });
+}
+
+/** Parses "32.50" or "$32.50" into cents. Not exported: every export here is a server action. */
+function dollars(v: string) {
+  const m = /^\$?(\d{1,4})(?:\.(\d{1,2}))?$/.exec(v.trim().replace(/,/g, ""));
+  if (!m) throw new UserFacingError("Enter an amount like 32.50.");
+  return Number(m[1]) * 100 + Number((m[2] ?? "0").padEnd(2, "0"));
+}
+
+/** Changes this shift's hourly rate (before payment it's corrected; afterwards it's paid as an adjustment). */
+export async function changeRateAction(bookingId: string, input: { rate: string; reason: string }): Promise<ActionResult> {
+  return runAction(async () => {
+    const ctx = await bookingContext(bookingId);
+    const viewer = await authorizeProject("compensation.record", ctx.projectId);
+    let res: pay.RateChangeResult;
+    try {
+      res = await pay.changeShiftRate(viewer.userId, bookingId, { rateCents: dollars(input.rate), reason: input.reason });
+    } catch (err) {
+      if (err instanceof pay.PaymentError || err instanceof SeparationOfDutiesError) throw new UserFacingError(err.message);
+      throw err;
+    }
+    refresh(bookingId);
+    revalidatePath("/dashboard/payments", "layout");
+    const amt = `${res.amountCents < 0 ? "-" : ""}$${(Math.abs(res.amountCents) / 100).toFixed(2)}`;
+    const message =
+      res.mode === "rate"
+        ? res.amountCents
+          ? `Rate updated. Their pay for this shift changed by ${amt}.`
+          : "Rate updated. Their pay is worked out at the new rate once the hours are approved."
+        : res.mode === "batch"
+          ? `These hours are already in a payment batch, so the difference (${amt}) was added to that batch as an adjustment.`
+          : `These hours were already exported or paid, so the difference (${amt}) was added as an adjustment for their next payment.`;
+    return { ok: true, message };
+  });
+}
+
+/** Adds a bonus for this shift. It waits for approval like any bonus, then is paid with their next payment. */
+export async function addBonusAction(bookingId: string, input: { amount: string; reason: string }): Promise<ActionResult> {
+  return runAction(async () => {
+    const ctx = await bookingContext(bookingId);
+    const viewer = await authorizeProject("compensation.record", ctx.projectId);
+    const [b] = await db.select({ staffId: bookings.staffId }).from(bookings).where(eq(bookings.id, uuid.parse(bookingId)));
+    try {
+      await recordCompensation(viewer.userId, ctx.projectId, { category: "bonus", staffId: b!.staffId, bookingId, amount: input.amount.trim().replace(/^\$/, ""), reason: input.reason });
+    } catch (err) {
+      if (err instanceof CompensationError) throw new UserFacingError(err.message);
+      if (err instanceof z.ZodError) throw new UserFacingError(err.issues[0]?.message ?? "Check the bonus.");
+      throw err;
+    }
+    refresh(bookingId);
+    revalidatePath(`/dashboard/projects/${ctx.projectId}/compensation`);
+    return { ok: true, message: "Bonus recorded. It's waiting for approval under the project's Allowances & bonuses, then it's paid with their next payment." };
   });
 }
