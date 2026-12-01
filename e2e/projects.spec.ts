@@ -101,3 +101,34 @@ test("a shift can be moved to another of the project's venues", async ({ page })
   await page.getByRole("button", { name: "Save shift" }).click();
   await expect(page.getByText("Shift updated.")).toBeVisible();
 });
+
+test("RGXM shares the team WhatsApp group with the people they tick", async ({ page }) => {
+  const { rows } = await pool.query<{ project_id: string; staff_id: string; email: string; name: string }>(
+    `select b.project_id, b.staff_id, s.email, coalesce(s.preferred_name, s.first_name) || ' ' || s.last_name as name
+     from bookings b join staff_profiles s on s.id = b.staff_id
+     where b.status in ('confirmed', 'completed') and s.is_demo order by b.starts_at desc limit 1`,
+  );
+  const target = rows[0]!;
+  await pool.query("delete from whatsapp_invites where project_id = $1", [target.project_id]);
+  await pool.query("update projects set whatsapp_group_url = null where id = $1", [target.project_id]);
+  await signInAsTeam(page, "admin");
+  await page.goto(`/dashboard/projects/${target.project_id}/comms`);
+  await page.getByLabel("WhatsApp group invite link").fill("https://wa.me/123");
+  await page.getByRole("button", { name: "Save link" }).click();
+  await expect(page.getByText(/Paste the group's invite link/)).toBeVisible();
+  await page.getByLabel("WhatsApp group invite link").fill("https://chat.whatsapp.com/DemoGroupLink12345");
+  await page.getByRole("button", { name: "Save link" }).click();
+  await expect(page.getByText("Group link saved. Now choose who to invite.")).toBeVisible();
+  const since = new Date(Date.now() - 1000);
+  await page.getByLabel(`Select ${target.name}`).check();
+  await page.getByRole("button", { name: "Send group link to 1" }).click();
+  await expect(page.getByText("Group link sent to 1 person by email and in Crew.")).toBeVisible();
+  await expect(page.getByRole("list", { name: "People booked on this project" }).getByText(/Invited /).first()).toBeVisible();
+  // They get an email with the link.
+  for (let i = 0; i < 40; i++) {
+    const { rows: mail } = await pool.query("select body_text from notification_deliveries where lower(to_address) = lower($1) and created_at >= $2 and body_text like '%chat.whatsapp.com/DemoGroupLink12345%'", [target.email, since]);
+    if (mail.length) return;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error("No WhatsApp invite email was sent");
+});

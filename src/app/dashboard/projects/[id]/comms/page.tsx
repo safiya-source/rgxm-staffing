@@ -1,12 +1,14 @@
-import { inArray, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import type { Metadata } from "next";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { canOnProject } from "@/server/authz/permissions";
 import { db } from "@/server/db";
-import { staffProfiles } from "@/server/db/schema";
+import { projects, staffProfiles } from "@/server/db/schema";
 import { DOCUMENT_CATEGORIES, listProjectAnnouncements, listProjectDocuments } from "@/server/domain/comms";
+import { groupCandidates } from "@/server/domain/whatsapp";
 import { loadProjectScopes, requireInternal, toActor } from "@/server/session";
 import { AnnouncementForm, AnnouncementList, DocumentList, UploadForm } from "./comms-sections";
+import { WhatsAppGroup } from "./whatsapp-group";
 
 export const metadata: Metadata = { title: "Briefs & updates" };
 
@@ -15,7 +17,12 @@ export default async function ProjectCommsPage({ params }: PageProps<"/dashboard
   const { id } = await params;
   const scope = (await loadProjectScopes([id])).get(id)!;
   const canManage = canOnProject(toActor(viewer), "comms.manage", scope);
-  const [docs, news] = await Promise.all([listProjectDocuments(id), listProjectAnnouncements(id)]);
+  const [docs, news, team, [project]] = await Promise.all([
+    listProjectDocuments(id),
+    listProjectAnnouncements(id),
+    groupCandidates(id),
+    db.select({ whatsappGroupUrl: projects.whatsappGroupUrl }).from(projects).where(eq(projects.id, id)),
+  ]);
   const pendingIds = [...new Set(docs.flatMap((d) => d.pendingStaffIds))];
   const names = pendingIds.length
     ? await db
@@ -55,6 +62,27 @@ export default async function ProjectCommsPage({ params }: PageProps<"/dashboard
         </Card>
       </div>
       <div className="grid content-start gap-6 lg:col-span-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>WhatsApp group</CardTitle>
+            <CardDescription>Share the team&apos;s WhatsApp group with the people you choose.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <WhatsAppGroup
+              projectId={id}
+              link={project?.whatsappGroupUrl ?? null}
+              canManage={canManage}
+              people={team.map((t) => ({
+                staffId: t.staffId,
+                name: t.name,
+                hasPhone: Boolean(t.phone),
+                upcoming: t.upcoming,
+                nextShift: t.nextShift ? new Date(t.nextShift).toISOString() : null,
+                lastInvitedAt: t.lastInvitedAt ? new Date(t.lastInvitedAt).toISOString() : null,
+              }))}
+            />
+          </CardContent>
+        </Card>
         <Card>
           <CardHeader>
             <CardTitle>Announcements</CardTitle>

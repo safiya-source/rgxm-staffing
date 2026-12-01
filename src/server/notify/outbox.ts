@@ -27,6 +27,7 @@ export type OutboxEvent =
   | { type: "staff.invite"; payload: { invitationId: string } }
   | { type: "pay_review.requested"; payload: { requestId: string } }
   | { type: "expense.submitted"; payload: { itemId: string } }
+  | { type: "whatsapp.invite"; payload: { inviteId: string } }
   | { type: "tax.registration_submitted"; payload: { staffId: string; status: string } };
 
 export async function enqueue(tx: Tx | typeof db, event: OutboxEvent & { dedupeKey?: string }) {

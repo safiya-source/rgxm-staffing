@@ -12,6 +12,7 @@ import { FIELD_ROLE_NAMES, type FieldRole } from "@/lib/roles";
 import { AssignmentTerms } from "@/components/portal/assignment-terms";
 import { getBookingForStaff } from "@/server/domain/bookings";
 import { listStaffAnnouncements, listStaffDocuments } from "@/server/domain/comms";
+import { myGroupLink } from "@/server/domain/whatsapp";
 import { requireStaff } from "@/server/session";
 import { ShiftActions } from "./shift-actions";
 
@@ -24,7 +25,7 @@ export default async function ShiftPage({ params }: PageProps<"/portal/shifts/[b
   const row = await getBookingForStaff(viewer.staff!.id, bookingId);
   if (!row) notFound();
   const { booking: b, shift: s, location: l } = row;
-  const [docs, news] = await Promise.all([listStaffDocuments(viewer.staff!.id, { projectId: b.projectId }), listStaffAnnouncements(viewer.staff!.id)]);
+  const [docs, news, groupLink] = await Promise.all([listStaffDocuments(viewer.staff!.id, { projectId: b.projectId }), listStaffAnnouncements(viewer.staff!.id), myGroupLink(viewer.staff!.id, b.projectId)]);
   const projectNews = news.filter((n) => n.a.projectId === b.projectId).slice(0, 5);
   const relevantDocs = docs.filter((d) => !d.shiftId || d.shiftId === s.id);
 
@@ -39,6 +40,16 @@ export default async function ShiftPage({ params }: PageProps<"/portal/shifts/[b
           {FIELD_ROLE_NAMES[b.role as FieldRole]} <StatusBadge kind="booking" status={b.status} />
         </h1>
       </div>
+
+      {groupLink && ["confirmed", "completed"].includes(b.status) ? (
+        <a href={groupLink} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-3 rounded-xl border border-success/30 bg-success-soft px-4 py-3 text-sm text-success">
+          <span>
+            <span className="font-semibold">Team WhatsApp group</span>
+            <span className="block opacity-90">RGXM invited you to the group for on-the-day updates.</span>
+          </span>
+          <span className="shrink-0 font-semibold underline underline-offset-4">Join</span>
+        </a>
+      ) : null}
 
       <Card className="grid gap-4 p-4">
         <ShiftSummary startsAt={b.startsAt} endsAt={b.endsAt} timezone={s.timezone} locationName={[l.name, l.address].filter(Boolean).join(", ")} />

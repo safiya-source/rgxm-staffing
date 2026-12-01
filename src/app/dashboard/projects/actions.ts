@@ -9,6 +9,7 @@ import { db } from "@/server/db";
 import { documents, projects as projectsTable, shifts } from "@/server/db/schema";
 import { recordAudit } from "@/server/audit";
 import * as comms from "@/server/domain/comms";
+import * as whatsapp from "@/server/domain/whatsapp";
 import { kickOutbox } from "@/server/notify/run";
 import * as projects from "@/server/domain/projects";
 import * as shiftsDomain from "@/server/domain/shifts";
@@ -257,6 +258,39 @@ export async function deleteTemplateAction(templateId: string): Promise<ActionRe
 }
 
 // ─── Communications ─────────────────────────────────────────────────────────
+
+/** Saves (or clears) the project's WhatsApp group invite link. */
+export async function saveWhatsAppLinkAction(projectId: string, link: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const viewer = await authorizeProject("comms.manage", uuid.parse(projectId));
+    try {
+      const saved = await whatsapp.setGroupLink(viewer.userId, projectId, link);
+      revalidatePath(`/dashboard/projects/${projectId}/comms`);
+      return { ok: true, message: saved ? "Group link saved. Now choose who to invite." : "Group link removed." };
+    } catch (err) {
+      if (err instanceof whatsapp.WhatsAppError) throw new UserFacingError(err.message);
+      throw err;
+    }
+  });
+}
+
+/** Sends the WhatsApp group link to the people RGXM picked (email and in-app). */
+export async function sendWhatsAppInvitesAction(projectId: string, staffIds: string[]): Promise<ActionResult> {
+  return runAction(async () => {
+    const viewer = await authorizeProject("comms.manage", uuid.parse(projectId));
+    let n: number;
+    try {
+      n = await whatsapp.sendGroupInvites(viewer.userId, projectId, staffIds);
+    } catch (err) {
+      if (err instanceof whatsapp.WhatsAppError) throw new UserFacingError(err.message);
+      if (err instanceof z.ZodError) throw new UserFacingError(err.issues[0]?.message ?? "Choose who to invite.");
+      throw err;
+    }
+    kickOutbox();
+    revalidatePath(`/dashboard/projects/${projectId}/comms`);
+    return { ok: true, message: `Group link sent to ${n} ${n === 1 ? "person" : "people"} by email and in Crew.` };
+  });
+}
 
 export async function postAnnouncementAction(projectId: string, _prev: ActionResult, fd: FormData): Promise<ActionResult> {
   return runAction(async () => {
