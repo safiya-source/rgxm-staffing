@@ -32,6 +32,7 @@ export default async function ProjectShiftsPage({ params, searchParams }: PagePr
       showRates={showRates}
       defaultRates={defaultRates}
       includeCancelled={includeCancelled}
+      editShiftId={typeof sp.edit === "string" && /^[0-9a-f-]{36}$/i.test(sp.edit) ? sp.edit : null}
       locations={setup.locations.map((l) => ({ id: l.id, name: l.name, timezone: l.timezone }))}
       requirements={setup.requirements.map((r) => ({
         id: r.id,

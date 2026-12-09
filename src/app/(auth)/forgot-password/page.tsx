@@ -23,14 +23,14 @@ export default function ForgotPasswordPage() {
   return (
     <div>
       <h1 className="text-2xl font-semibold">Reset your password</h1>
-      <p className="mt-2 text-[15px] text-muted-foreground">For RGXM team accounts. Event staff sign in with an email link instead.</p>
+      <p className="mt-2 text-[15px] text-muted-foreground">We&apos;ll email you a link to choose a new password. Event staff can also sign in with an email link, no password needed.</p>
       {sent ? (
         <div className="mt-6">
-          <FormMessage tone="success">If that email belongs to an RGXM team account, a reset link is on its way.</FormMessage>
+          <FormMessage tone="success">If that email has an RGXM Crew account, a link is on its way.</FormMessage>
         </div>
       ) : (
         <form onSubmit={onSubmit} className="mt-6 grid gap-4">
-          <Field label="Work email" htmlFor="email">
+          <Field label="Email" htmlFor="email">
             <Input id="email" name="email" type="email" autoComplete="username" required />
           </Field>
           <Button type="submit" size="lg" disabled={pending}>
@@ -38,7 +38,7 @@ export default function ForgotPasswordPage() {
           </Button>
         </form>
       )}
-      <Link href="/sign-in?tab=team" className="mt-6 inline-block text-sm text-muted-foreground hover:text-foreground">
+      <Link href="/sign-in" className="mt-6 inline-block text-sm text-muted-foreground hover:text-foreground">
         Back to sign in
       </Link>
     </div>
