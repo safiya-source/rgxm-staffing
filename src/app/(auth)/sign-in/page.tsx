@@ -9,7 +9,7 @@ export default async function SignInPage({ searchParams }: PageProps<"/sign-in">
   const viewer = await getViewer();
   if (viewer) redirect(homeFor(viewer));
   const params = await searchParams;
-  const tab = params.tab === "team" ? "team" : "staff";
+  const tab = params.tab === "team" || params.tab === "password" ? params.tab : "staff";
   const error = typeof params.error === "string" ? params.error : undefined;
   return <SignInForms defaultTab={tab} linkError={Boolean(error)} />;
 }

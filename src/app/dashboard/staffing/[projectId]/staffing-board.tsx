@@ -1,6 +1,7 @@
 "use client";
 import { TimeAgo } from "@/components/app/time-ago";
 import { AlertTriangleIcon, MessageCircleQuestionIcon, SendIcon, UserCheckIcon } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -81,12 +82,15 @@ export function StaffingBoard({
   rows,
   openOffer = false,
   focusShiftId = null,
+  focusLinks = null,
 }: {
   projectId: string;
   can: Can;
   openOffer?: boolean;
   /** A shift opened from the project's Shifts tab: highlighted, and pre-chosen when adding people. */
   focusShiftId?: string | null;
+  /** With a single shift open: links to the whole request and to the shift's own details. */
+  focusLinks?: { allShiftsHref: string; allShiftsCount: number; editHref: string | null } | null;
   group: { role: string; locationName: string; timezone: string; shifts: GroupShift[] };
   rows: BoardRow[];
 }) {
@@ -179,6 +183,7 @@ export function StaffingBoard({
             {confirmed}/{positions} positions confirmed across {group.shifts.length} shift{group.shifts.length === 1 ? "" : "s"}
           </p>
         </div>
+        {focus ? null : (
         <div className="flex flex-wrap gap-2">
           {can.confirm ? (
             <Button variant="outline" onClick={() => setOffering("book")}>
@@ -191,6 +196,7 @@ export function StaffingBoard({
             </Button>
           ) : null}
         </div>
+        )}
       </div>
 
       {focus ? (
@@ -204,6 +210,20 @@ export function StaffingBoard({
               · {focus.confirmed}/{focus.headcount} confirmed{focus.pending ? ` · ${focus.pending} offer${focus.pending === 1 ? "" : "s"} waiting` : ""}
               {new Date(focus.endsAt).getTime() < now ? " · this shift has ended" : ""}
             </span>
+            {focusLinks ? (
+              <span className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                {focusLinks.editHref ? (
+                  <Link href={focusLinks.editHref} className="font-medium underline-offset-4 hover:underline">
+                    Edit shift details (time, spots, rate)
+                  </Link>
+                ) : null}
+                {focusLinks.allShiftsCount > 1 ? (
+                  <Link href={focusLinks.allShiftsHref} className="text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
+                    See all {focusLinks.allShiftsCount} shifts for this role →
+                  </Link>
+                ) : null}
+              </span>
+            ) : null}
           </p>
           <div className="flex flex-wrap gap-2">
             {can.confirm ? (

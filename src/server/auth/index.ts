@@ -1,6 +1,12 @@
 // Authentication (Better Auth on our own Postgres).
-//  - Field staff: passwordless magic link. First sign-in creates the account.
-//  - Internal users: invited by an admin; email + password, optional TOTP MFA. Never magic link.
+//  - Field staff: magic link (first sign-in creates the account), or a password and/or passkey
+//    they add themselves from their profile.
+//  - Internal users: invited by an admin; email + password + authenticator code, or a passkey.
+//    Never magic link.
+//  - Passkeys (Face ID, Touch ID, Windows Hello) always require the device's biometric or PIN, so a
+//    passkey sign-in counts as two-step verification: it proves the device and the person at once,
+//    and can't be phished. The authenticator app stays the backup for devices without a passkey.
+import { passkey } from "@better-auth/passkey";
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
@@ -14,6 +20,7 @@ import { env } from "@/server/env";
 import { sendEmail } from "@/server/notify/mailer";
 import { actionEmail } from "@/server/notify/templates";
 import { getOrgSettings } from "@/server/settings";
+import { notifySignInMethodAdded } from "./methods";
 import { staffInvite } from "./staff-invite-plugin";
 import { recordStepUp, rememberSignInContext, screenSignIn, TRUST_DEVICE_DAYS } from "./step-up";
 
@@ -68,14 +75,36 @@ const beforeHook = createAuthMiddleware(async (ctx) => {
   throw new APIError("FORBIDDEN", { message: "Two-step verification is required for RGXM staff accounts." });
 });
 
-/** A correct two-step code (at sign-in or from inside the app) marks the session as freshly verified. */
+const STEP_UP_PATHS = new Set(["/two-factor/verify-totp", "/two-factor/verify-backup-code", "/passkey/verify-authentication"]);
+
+/**
+ * - A correct two-step code or passkey (at sign-in or from inside the app) marks the session as
+ *   freshly verified.
+ * - Adding or removing a passkey is audited.
+ */
 const afterHook = createAuthMiddleware(async (ctx) => {
-  if (ctx.path !== "/two-factor/verify-totp" && ctx.path !== "/two-factor/verify-backup-code") return;
+  const audited = ctx.path === "/passkey/verify-registration" || ctx.path === "/passkey/delete-passkey";
+  if (!STEP_UP_PATHS.has(ctx.path) && !audited) return;
   const returned = ctx.context.returned;
   if (!returned || returned instanceof Error || (returned instanceof Response && !returned.ok)) return;
   const fresh = ctx.context.newSession ?? (await getSessionFromCtx(ctx));
-  if (fresh) await recordStepUp(fresh.session.id, fresh.user.id);
+  if (!fresh) return;
+  if (STEP_UP_PATHS.has(ctx.path)) await recordStepUp(fresh.session.id, fresh.user.id);
+  if (audited) {
+    await recordAudit({
+      actorId: fresh.user.id,
+      action: ctx.path === "/passkey/verify-registration" ? "auth.passkey_added" : "auth.passkey_removed",
+      entityType: "user",
+      entityId: fresh.user.id,
+    });
+    if (ctx.path === "/passkey/verify-registration") await notifySignInMethodAdded(fresh.user.id, "passkey");
+  }
 });
+
+/** Passkeys must have been unlocked with the device's biometric or PIN, not just tapped. */
+function requireUserVerified(verified: boolean | undefined) {
+  if (!verified) throw new APIError("BAD_REQUEST", { message: "Unlock your passkey with Face ID, fingerprint or your device PIN." });
+}
 
 export const auth = betterAuth({
   appName: "RGXM Crew",
@@ -90,6 +119,7 @@ export const auth = betterAuth({
       account: schema.accounts,
       verification: schema.verifications,
       twoFactor: schema.twoFactors,
+      passkey: schema.passkeys,
       rateLimit: schema.rateLimits,
     },
   }),
@@ -125,6 +155,7 @@ export const auth = betterAuth({
       "/sign-in/magic-link": { window: 60, max: 5 },
       "/request-password-reset": { window: 300, max: 5 },
       "/two-factor/verify-totp": { window: 60, max: 5 },
+      "/passkey/verify-authentication": { window: 60, max: 10 },
     },
   },
   emailAndPassword: {
@@ -137,9 +168,24 @@ export const auth = betterAuth({
     resetPasswordTokenExpiresIn: 60 * 60 * 24,
     sendResetPassword: async ({ user, url }) => {
       const record = await findUserByEmail(user.email);
-      // Field staff sign in with magic links and never get a password.
-      if (!record || record.kind !== "internal" || record.status !== "active") return;
-      const isInvite = !(await hasCredentialAccount(record.id));
+      if (!record || record.status !== "active") return;
+      const hasPassword = await hasCredentialAccount(record.id);
+      if (record.kind === "staff") {
+        // Talent can choose a password from this link (or from their profile when signed in).
+        const content = actionEmail({
+          heading: hasPassword ? "Reset your password" : "Set a password",
+          intro: hasPassword
+            ? "We received a request to reset your RGXM Crew password."
+            : "Choose a password to sign in to RGXM Crew. Email sign-in links keep working too.",
+          actionLabel: hasPassword ? "Choose a new password" : "Set your password",
+          url,
+          footer: "If you didn't request this, you can ignore this email. The link expires in 24 hours.",
+        });
+        await sendEmail({ to: user.email, subject: hasPassword ? "Reset your RGXM Crew password" : "Set your RGXM Crew password", containsSecretLink: true, ...content });
+        return;
+      }
+      if (record.kind !== "internal") return;
+      const isInvite = !hasPassword;
       const content = isInvite
         ? actionEmail({
             heading: "You've been invited to join RGXM Crew",
@@ -223,6 +269,18 @@ export const auth = betterAuth({
     // A device can be trusted for TRUST_DEVICE_DAYS; new devices, expired sessions and suspicious
     // sign-ins (see screenSignIn) need a code.
     twoFactor({ issuer: "RGXM Crew", trustDeviceMaxAge: TRUST_DEVICE_DAYS * 24 * 60 * 60 }),
+    passkey({
+      rpName: "RGXM Crew",
+      rpID: new URL(env.APP_URL).hostname,
+      origin: env.APP_URL,
+      authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      registration: {
+        afterVerification: ({ verification }) => requireUserVerified(verification.registrationInfo?.userVerified),
+      },
+      authentication: {
+        afterVerification: ({ verification }) => requireUserVerified(verification.authenticationInfo.userVerified),
+      },
+    }),
     staffInvite(),
     nextCookies(),
   ],

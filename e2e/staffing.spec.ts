@@ -23,7 +23,7 @@ test("offer → interest → question → confirmation → brief acknowledgement
   await rgxm.getByRole("link", { name: /^Brand Ambassador · Toronto Eaton Centre/ }).click();
   await expect(rgxm.getByRole("heading", { name: /Brand Ambassador · Toronto Eaton Centre/ })).toBeVisible();
   await rgxm.getByRole("button", { name: "Send offers" }).click();
-  await rgxm.getByLabel("Filter candidates by name").fill("Jordan");
+  await rgxm.getByLabel("Search people by name, email or phone").fill("Jordan");
   await rgxm.getByRole("checkbox", { name: "Select Jordan Lee" }).click();
   await rgxm.getByRole("button", { name: /Send 4 offers to 1 person/ }).click();
   await expect(rgxm.getByText("Sent 4 offers to 1 person.")).toBeVisible();
@@ -137,7 +137,7 @@ test("Book directly confirms someone straight away, without an offer", async ({ 
   const shiftBoxes = page.getByRole("dialog").locator("fieldset").first().getByRole("checkbox");
   const n = await shiftBoxes.count();
   for (let i = 1; i < n; i++) if (await shiftBoxes.nth(i).isChecked()) await shiftBoxes.nth(i).click();
-  await page.getByLabel("Filter candidates by name").fill(who.name.split(" ")[0]!);
+  await page.getByLabel("Search people by name, email or phone").fill(who.name.split(" ")[0]!);
   await page.getByRole("checkbox", { name: `Select ${who.name}` }).click();
   await page.getByLabel("How was it agreed?").selectOption("in_person");
   await page.getByLabel("Note (optional)").fill("Walked in this morning");

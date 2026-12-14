@@ -10,7 +10,7 @@ export async function signInAsTeam(page: Page, who: string) {
   await page.goto("/sign-in?tab=team");
   await page.getByLabel("Work email").fill(`${who}@rgxm-demo.test`);
   await page.getByLabel("Password").fill(DEMO_PASSWORD);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page).toHaveURL(/\/dashboard/);
 }
 

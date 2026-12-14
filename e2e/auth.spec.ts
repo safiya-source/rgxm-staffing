@@ -36,7 +36,7 @@ test("wrong password is rejected", async ({ page }) => {
   await page.goto("/sign-in?tab=team");
   await page.getByLabel("Work email").fill("admin@rgxm-demo.test");
   await page.getByLabel("Password").fill("not-the-password");
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByText("Incorrect email or password.")).toBeVisible();
 });
 
@@ -71,7 +71,7 @@ test("a deactivated team member can no longer sign in", async ({ page }) => {
     await page.goto("/sign-in?tab=team");
     await page.getByLabel("Work email").fill("ops@rgxm-demo.test");
     await page.getByLabel("Password").fill(DEMO_PASSWORD);
-    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByText("Incorrect email or password.")).toBeVisible();
     await page.goto("/dashboard");
     await expect(page).toHaveURL(/\/sign-in/);

@@ -29,6 +29,8 @@ export function ShiftBoard(props: {
   showRates: boolean;
   defaultRates: Partial<Record<FieldRole, number>>;
   includeCancelled: boolean;
+  /** ?edit=<id> (a shift opened from the schedule): open its editor straight away. */
+  editShiftId?: string | null;
   locations: LocationOption[];
   requirements: RequirementOption[];
   templates: TemplateOption[];
@@ -38,7 +40,7 @@ export function ShiftBoard(props: {
   const router = useRouter();
   const pathname = usePathname();
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<ShiftItem | null>(null);
+  const [editing, setEditing] = useState<ShiftItem | null>(() => (props.canManage && props.editShiftId ? (props.shifts.find((s) => s.id === props.editShiftId) ?? null) : null));
   const [duplicating, setDuplicating] = useState<ShiftItem | null>(null);
   const [cancelling, setCancelling] = useState<ShiftItem | null>(null);
   const [locationId, setLocationId] = useState("");

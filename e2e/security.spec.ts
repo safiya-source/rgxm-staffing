@@ -37,7 +37,7 @@ test("admins and Finance must set up two-step verification when required", async
     await fin.goto("/sign-in?tab=team");
     await fin.getByLabel("Work email").fill("finance@rgxm-demo.test");
     await fin.getByLabel("Password").fill(process.env.DEMO_PASSWORD ?? "rgxm-demo-password");
-    await fin.getByRole("button", { name: "Sign in" }).click();
+    await fin.getByRole("button", { name: "Sign in", exact: true }).click();
     // Signing in lands on the dashboard, which sends them straight to set up two-step verification.
     await expect(fin).toHaveURL(/\/dashboard\/settings\/security\?required=1/);
     await fin.goto("/dashboard/payments");
