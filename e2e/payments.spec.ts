@@ -157,3 +157,18 @@ test("finance sees the T4A summary and the talent tax details", async ({ page })
   await expect(page.getByRole("heading", { name: "Pay & tax details" })).toBeVisible();
   await expect(page.getByText("Independent contractor").first()).toBeVisible();
 });
+
+test("the Payments page shows approved semi-monthly terms instead of a 'not set' warning", async ({ page }) => {
+  const saved = (await pool.query("select payment_terms from org_settings where id = 1")).rows[0].payment_terms;
+  const terms = { dueRule: "semi_monthly_agreement", approvedAt: new Date().toISOString(), approvalReference: "E2E check", description: "Paid twice a month (test).", dueDaysAfterBillDate: null, cutoffDaysAfterPeriodEnd: null };
+  await pool.query("update org_settings set payment_terms = $1 where id = 1", [JSON.stringify(terms)]);
+  try {
+    await signInAsTeam(page, "finance");
+    await page.goto("/dashboard/payments");
+    await expect(page.getByText("Paid twice a month (test).")).toBeVisible();
+    await expect(page.getByText(/not set yet/)).toHaveCount(0);
+    await expect(page.getByText(/null days/)).toHaveCount(0);
+  } finally {
+    await pool.query("update org_settings set payment_terms = $1 where id = 1", [JSON.stringify(saved ?? {})]);
+  }
+});

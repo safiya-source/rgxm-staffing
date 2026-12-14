@@ -30,7 +30,19 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/dashboa
   const review = all.filter((r) => r.needsTaxReview);
   const ready = all.filter((r) => !r.needsTaxReview);
   const terms = settings.paymentTerms ?? {};
-  const termsApproved = Boolean(terms.approvedAt && terms.dueDaysAfterBillDate != null);
+  const semiMonthly = terms.dueRule === "semi_monthly_agreement";
+  const termsApproved = Boolean(terms.approvedAt && (semiMonthly || terms.dueDaysAfterBillDate != null));
+  // The contractor-facing description already states the schedule; otherwise describe the rule.
+  const termsSummary = [
+    semiMonthly
+      ? (terms.description?.trim() ?? "") ||
+        "work on the 1st–15th is due by the last day of the month; work on the 16th–month end is due by the 15th of the next month (Contractor Agreement §4)"
+      : `due ${terms.dueDaysAfterBillDate} days after the bill date${terms.description ? `. ${terms.description.trim()}` : ""}`,
+    terms.cutoffDaysAfterPeriodEnd != null ? `Work approved within ${terms.cutoffDaysAfterPeriodEnd} days after a pay period ends is paid with that period` : "",
+  ]
+    .filter(Boolean)
+    .map((t) => (/[.!?)]$/.test(t) ? t : `${t}.`))
+    .join(" ");
   const periods = [...new Map(ready.map((r) => [payPeriodFor(r.serviceDate).startsOn, payPeriodFor(r.serviceDate)])).values()].sort((a, b) => a.startsOn.localeCompare(b.startsOn));
 
   return (
@@ -46,11 +58,7 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/dashboa
       <p className="mb-4 max-w-3xl text-sm">
         <span className="font-medium">Payment terms: </span>
         {termsApproved ? (
-          <>
-            due {terms.dueDaysAfterBillDate} days after the bill date
-            {terms.cutoffDaysAfterPeriodEnd != null ? `; work approved within ${terms.cutoffDaysAfterPeriodEnd} days after a pay period ends is paid with that period` : ""}
-            {terms.description ? `. ${terms.description}` : ""}.
-          </>
+          <>{termsSummary}</>
         ) : (
           <span className="text-warning">
             not set yet, so bills are due on the bill date. Set them in <Link href="/dashboard/settings" className="underline">Settings</Link> → Contractors &amp; legal.
