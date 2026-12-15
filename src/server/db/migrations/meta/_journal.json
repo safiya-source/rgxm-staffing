@@ -183,6 +183,13 @@
       "when": 1796848180343,
       "tag": "0025_passkeys",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797373019020,
+      "tag": "0026_rls_hardening",
+      "breakpoints": true
     }
   ]
 }
