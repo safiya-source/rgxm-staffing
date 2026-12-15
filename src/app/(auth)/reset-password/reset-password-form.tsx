@@ -40,7 +40,7 @@ export function ResetPasswordForm({ token, invalid }: { token: string | null; in
       setError(error.message ?? "Couldn't set your password. The link may have expired.");
       return;
     }
-    router.replace("/sign-in?tab=team");
+    router.replace("/sign-in?tab=password");
   }
 
   return (

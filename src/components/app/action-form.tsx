@@ -2,6 +2,7 @@
 // Small building blocks for admin screens: run a server action, show the result as a toast,
 // refresh the page, and, when the server asks for fresh two-step verification (payment approval,
 // payment-detail changes), prompt for a code and retry once.
+import { FingerprintIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -10,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { ActionResult } from "@/lib/action-result";
-import { authClient } from "@/lib/auth-client";
+import { authClient, passkeyErrorMessage } from "@/lib/auth-client";
 import { cn } from "@/lib/utils";
 
 const needsStepUp = (r: ActionResult<unknown>) => !r.ok && Boolean(r.fieldErrors?.stepUp);
@@ -59,14 +60,30 @@ export function useRunAction() {
     if (retry) start(retry);
   }
 
+  // A passkey (Face ID, Touch ID, device PIN) confirms it's you as well as a code does.
+  async function verifyWithPasskey() {
+    setError(undefined);
+    const res = await authClient.signIn.passkey();
+    if (res?.error) {
+      setError(passkeyErrorMessage(res.error));
+      return;
+    }
+    const retry = prompt;
+    setPrompt(null);
+    if (retry) start(retry);
+  }
+
   const stepUpDialog = (
     <Dialog open={prompt !== null} onOpenChange={(o) => !o && setPrompt(null)}>
       <DialogContent>
         <form onSubmit={verify} className="grid gap-4">
           <DialogHeader>
             <DialogTitle>Confirm it&apos;s you</DialogTitle>
-            <DialogDescription>Payment approvals and payment-detail changes need a fresh code from your authenticator app.</DialogDescription>
+            <DialogDescription>Payment approvals and payment-detail changes need you to confirm it&apos;s you: use your passkey or a fresh code from your authenticator app.</DialogDescription>
           </DialogHeader>
+          <Button type="button" variant="outline" onClick={verifyWithPasskey}>
+            <FingerprintIcon /> Use Face ID or passkey
+          </Button>
           <Field label="Verification code" htmlFor="step-up-code">
             <Input id="step-up-code" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" inputMode="numeric" pattern="[0-9 ]{6,7}" required autoFocus />
           </Field>

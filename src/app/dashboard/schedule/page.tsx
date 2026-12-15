@@ -1,3 +1,4 @@
+import { canAny } from "@/server/authz/permissions";
 import { addDays, addMonths, endOfMonth, endOfWeek, format, parseISO, startOfMonth, startOfWeek } from "date-fns";
 import type { Metadata } from "next";
 import { PageHeader } from "@/components/app/page-header";
@@ -66,6 +67,7 @@ export default async function SchedulePage({ searchParams }: PageProps<"/dashboa
         role={role ?? ""}
         projects={projects.map((p) => ({ id: p.id, name: p.name }))}
         manageableProjectIds={manageable}
+        canStaff={canAny(toActor(viewer), "booking.offer")}
         unfilled={alertsRows
           .filter((s) => s.confirmed < s.headcount)
           .slice(0, 12)

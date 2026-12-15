@@ -70,6 +70,30 @@ test("schedule calendar shows seeded Cadbury shifts with coverage", async ({ pag
   await expect(page.getByRole("heading", { name: /^[A-Z][a-z]+ \d{4}$/ })).toBeVisible();
 });
 
+test("clicking a shift on the schedule opens only that shift", async ({ page }) => {
+  await signInAsTeam(page, "coordinator");
+  await page.goto(`/dashboard/schedule?view=week&date=${demoDate("2026-11-12")}`);
+  await page.getByRole("link", { name: /10:00am BA \d+\/10/ }).first().click();
+  await expect(page).toHaveURL(/\/dashboard\/staffing\/[0-9a-f-]+\?shift=[0-9a-f-]+/);
+  const selected = page.getByRole("region", { name: "Selected shift" });
+  await expect(selected).toBeVisible();
+  // Just this shift: no tabs for every role/location, and one shift column on the board.
+  await expect(page.getByRole("navigation", { name: "Staffing requests" })).toHaveCount(0);
+  await expect(page.getByText(/positions confirmed across 1 shift$/)).toBeVisible();
+  await expect(selected.getByRole("link", { name: "Edit shift details (time, spots, rate)" })).toBeVisible();
+  // …with a way back to every shift for the role.
+  await selected.getByRole("link", { name: /See all \d+ shifts for this role/ }).click();
+  await expect(page.getByRole("navigation", { name: "Staffing requests" })).toBeVisible();
+});
+
+test("a shift's edit link opens its editor on the Shifts tab", async ({ page }) => {
+  await signInAsTeam(page, "coordinator");
+  const { rows } = await pool.query("select s.id, s.project_id from shifts s join projects p on p.id = s.project_id where p.name = 'Cadbury Sampling Activation' and s.status <> 'cancelled' order by s.starts_at limit 1");
+  await page.goto(`/dashboard/projects/${rows[0].project_id}/shifts?edit=${rows[0].id}`);
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("heading", { name: /edit shift/i })).toBeVisible();
+});
+
 test("finance can view projects but not create or edit them", async ({ page }) => {
   await signInAsTeam(page, "finance");
   await page.goto("/dashboard/projects");

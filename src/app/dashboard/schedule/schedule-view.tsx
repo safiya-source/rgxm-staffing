@@ -40,10 +40,18 @@ function coverageTone(s: CalShift) {
   return "border-destructive/30 bg-danger-soft text-foreground";
 }
 
-function ShiftChip({ s, draggable, compact }: { s: CalShift; draggable: boolean; compact?: boolean }) {
+/**
+ * Clicking a shift opens just that shift: its people and offers on the staffing board, or its
+ * editor for drafts (and for people who can't staff).
+ */
+function shiftHref(s: { id: string; projectId: string; status?: string }, canStaff: boolean) {
+  return canStaff && s.status !== "draft" ? `/dashboard/staffing/${s.projectId}?shift=${s.id}` : `/dashboard/projects/${s.projectId}/shifts?edit=${s.id}`;
+}
+
+function ShiftChip({ s, draggable, compact, canStaff }: { s: CalShift; draggable: boolean; compact?: boolean; canStaff: boolean }) {
   return (
     <Link
-      href={`/dashboard/projects/${s.projectId}/shifts`}
+      href={shiftHref(s, canStaff)}
       draggable={draggable}
       onDragStart={(e) => {
         e.dataTransfer.setData("text/shift-id", s.id);
@@ -77,6 +85,7 @@ export function ScheduleView(props: {
   role: string;
   projects: { id: string; name: string }[];
   manageableProjectIds: string[];
+  canStaff: boolean;
   unfilled: Unfilled[];
   shifts: CalShift[];
 }) {
@@ -225,7 +234,7 @@ export function ScheduleView(props: {
                     </Link>
                     <div className="grid gap-1">
                       {items.slice(0, 3).map((s) => (
-                        <ShiftChip key={s.id} s={s} draggable={false} compact />
+                        <ShiftChip key={s.id} s={s} draggable={false} compact canStaff={props.canStaff} />
                       ))}
                       {items.length > 3 ? (
                         <Link href={href({ view: "day", date: d })} className="px-1 text-xs text-muted-foreground hover:text-foreground">
@@ -269,7 +278,7 @@ export function ScheduleView(props: {
                     </Link>
                     <div className="grid gap-1.5">
                       {items.map((s) => (
-                        <ShiftChip key={s.id} s={s} draggable={canDrag(s)} />
+                        <ShiftChip key={s.id} s={s} draggable={canDrag(s)} canStaff={props.canStaff} />
                       ))}
                     </div>
                   </div>
@@ -278,7 +287,7 @@ export function ScheduleView(props: {
             </div>
           </div>
         ) : (
-          <DayList shifts={byDate.get(props.anchor) ?? []} />
+          <DayList shifts={byDate.get(props.anchor) ?? []} canStaff={props.canStaff} />
         )}
       </div>
 
@@ -291,7 +300,7 @@ export function ScheduleView(props: {
         ) : (
           <Card className="grid divide-y sm:grid-cols-2 sm:divide-y-0 2xl:grid-cols-1 2xl:divide-y">
             {props.unfilled.map((u) => (
-              <Link key={u.id} href={`/dashboard/projects/${u.projectId}/shifts`} className="block px-3 py-2.5 text-sm hover:bg-accent">
+              <Link key={u.id} href={shiftHref({ id: u.id, projectId: u.projectId }, props.canStaff)} className="block px-3 py-2.5 text-sm hover:bg-accent">
                 <p className="font-medium">
                   {u.open} × {u.role} · {formatInZone(u.startsAt, u.timezone, "EEE MMM d, h:mm a")}
                 </p>
@@ -307,7 +316,7 @@ export function ScheduleView(props: {
   );
 }
 
-function DayList({ shifts }: { shifts: CalShift[] }) {
+function DayList({ shifts, canStaff }: { shifts: CalShift[]; canStaff: boolean }) {
   if (shifts.length === 0) return <p className="rounded-xl border bg-card p-8 text-center text-sm text-muted-foreground">No shifts this day.</p>;
   const byLocation = new Map<string, CalShift[]>();
   for (const s of shifts) byLocation.set(`${s.projectName} — ${s.locationName}`, [...(byLocation.get(`${s.projectName} — ${s.locationName}`) ?? []), s]);
@@ -318,7 +327,7 @@ function DayList({ shifts }: { shifts: CalShift[] }) {
           <h3 className="mb-2 text-sm font-semibold">{label}</h3>
           <Card className="divide-y">
             {items.map((s) => (
-              <Link key={s.id} href={`/dashboard/projects/${s.projectId}/shifts`} className="flex items-center gap-4 px-4 py-3 text-sm hover:bg-accent">
+              <Link key={s.id} href={shiftHref(s, canStaff)} className="flex items-center gap-4 px-4 py-3 text-sm hover:bg-accent">
                 <span className="w-40 font-medium tabular-nums">
                   {formatInZone(s.startsAt, s.timezone, "h:mm a")} – {formatInZone(s.endsAt, s.timezone, "h:mm a")}
                 </span>

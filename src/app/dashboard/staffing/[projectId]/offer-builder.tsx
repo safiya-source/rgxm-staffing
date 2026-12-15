@@ -30,6 +30,22 @@ const EXISTING_LABEL: Record<string, string> = {
   no_show: "No-show",
 };
 
+type PerShift = Candidate["perShift"][string];
+
+/** How a person stands for one shift: already offered/booked, busy elsewhere, or their availability. */
+function cellState(x: PerShift, mode: "offer" | "book"): [typeof CheckIcon, string, string] {
+  if (x.existingStatus)
+    return [
+      CheckIcon,
+      `${EXISTING_LABEL[x.existingStatus] ?? x.existingStatus}${mode === "book" && !["confirmed", "completed"].includes(x.existingStatus) ? " · will be confirmed" : ""}`,
+      "text-muted-foreground",
+    ];
+  if (x.conflict) return [TriangleAlertIcon, "Booked elsewhere", "text-warning"];
+  if (x.availability === "available") return [CheckIcon, "Available", "text-success"];
+  if (x.availability === "unavailable") return [XIcon, "Unavailable", "text-destructive"];
+  return [CircleHelpIcon, "Not set", "text-muted-foreground"];
+}
+
 function defaultDeadline(firstShiftStart: string, tz: string) {
   // Tomorrow 5pm, or the day before the first shift if that's sooner.
   const tomorrow = format(addDays(new Date(), 1), "yyyy-MM-dd");
@@ -65,6 +81,7 @@ export function OfferBuilder({
   const [hideConflicts, setHideConflicts] = useState(true);
   const [hideUnavailable, setHideUnavailable] = useState(true);
   const [onlyDeclared, setOnlyDeclared] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [deadlineDate, setDeadlineDate] = useState(() => defaultDeadline(group.shifts[0]!.startsAt, group.timezone));
@@ -103,6 +120,13 @@ export function OfferBuilder({
     });
   }, [candidates, chosenShifts, hideConflicts, hideUnavailable, onlyDeclared, mode]);
 
+  const hiddenCount = (candidates?.length ?? 0) - rows.length;
+  function clearFilters() {
+    setHideConflicts(false);
+    setHideUnavailable(false);
+    setOnlyDeclared(false);
+  }
+
   // Offers that will actually be created: skip shifts where they're busy, already offered or have no rate.
   const offerable = (c: Candidate) => chosenShifts.filter((s) => {
     const x = c.perShift[s.id];
@@ -137,7 +161,7 @@ export function OfferBuilder({
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="flex max-h-[94dvh] max-w-5xl flex-col gap-4 overflow-hidden">
+      <DialogContent className="flex max-h-[94dvh] max-w-5xl flex-col gap-4 overflow-y-auto p-4 sm:overflow-hidden sm:p-6">
         <DialogHeader>
           <DialogTitle>
             {mode === "book" ? "Book directly" : "Send offers"} · {FIELD_ROLE_NAMES[group.role as FieldRole]} at {group.locationName}
@@ -191,11 +215,25 @@ export function OfferBuilder({
           </div>
         </fieldset>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-          <div className="relative w-full sm:w-64">
+        {/* On phones the search stays pinned while the list scrolls. */}
+        <div className="sticky -top-4 z-20 -mx-4 flex flex-wrap items-center gap-x-4 gap-y-2 bg-popover px-4 py-2 text-sm sm:static sm:mx-0 sm:p-0">
+          <div className="relative w-full sm:w-72">
             <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter by name" aria-label="Filter candidates by name" className="h-9 pl-9" />
+            <Input
+              type="search"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Search name, email or phone"
+              aria-label="Search people by name, email or phone"
+              autoComplete="off"
+              enterKeyHint="search"
+              className="h-10 pl-9 text-base sm:h-9 sm:text-sm"
+            />
           </div>
+          <button type="button" className="cursor-pointer text-sm font-medium underline-offset-4 hover:underline sm:hidden" onClick={() => setShowFilters((v) => !v)} aria-expanded={showFilters}>
+            {showFilters ? "Hide filters" : "Filters"}
+          </button>
+          <div className={cn("w-full flex-wrap items-center gap-x-4 gap-y-2 sm:flex sm:w-auto", showFilters ? "flex" : "hidden")}>
           <label className="flex items-center gap-2">
             <Checkbox checked={hideConflicts} onCheckedChange={(c) => setHideConflicts(Boolean(c))} /> {mode === "book" ? "Hide people already booked" : "Hide people already booked or offered"}
           </label>
@@ -205,17 +243,76 @@ export function OfferBuilder({
           <label className="flex items-center gap-2">
             <Checkbox checked={onlyDeclared} onCheckedChange={(c) => setOnlyDeclared(Boolean(c))} /> Only people who said they&apos;re available
           </label>
+          </div>
+          {hiddenCount > 0 ? (
+            <p className="w-full text-xs text-muted-foreground">
+              {hiddenCount} {hiddenCount === 1 ? "person is" : "people are"} hidden by filters.{" "}
+              <button type="button" className="cursor-pointer font-medium text-foreground underline-offset-4 hover:underline" onClick={clearFilters}>
+                Show everyone
+              </button>
+            </p>
+          ) : null}
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border">
+        <div className="shrink-0 rounded-lg border sm:min-h-0 sm:flex-1 sm:shrink sm:overflow-y-auto">
           {!shiftIds.length ? (
             <p className="p-8 text-center text-sm text-muted-foreground">Choose at least one shift.</p>
           ) : candidates === null || (loading && !candidates.length) ? (
             <p className="p-8 text-center text-sm text-muted-foreground">Finding qualified staff…</p>
           ) : rows.length === 0 ? (
-            <p className="p-8 text-center text-sm text-muted-foreground">No one matches. Try clearing a filter.</p>
+            <p className="p-8 text-center text-sm text-muted-foreground">
+              No one matches{q.trim() ? ` “${q.trim()}”` : ""}. Only people with the {FIELD_ROLE_NAMES[group.role as FieldRole]} role on their profile are listed.
+            </p>
           ) : (
-            <table className="w-full text-sm">
+            <>
+            {/* Phones: one tappable row per person. */}
+            <ul className="divide-y sm:hidden" aria-label="People">
+              {rows.map((c) => {
+                const able = offerable(c).length;
+                const on = selected.includes(c.id);
+                const rates = [...new Set(chosenShifts.map((s) => c.perShift[s.id]?.rateCents).filter((x): x is number => x != null))];
+                return (
+                  <li key={c.id}>
+                    <label className={cn("flex items-start gap-3 px-3 py-3", able ? "cursor-pointer active:bg-accent" : "opacity-60")}>
+                      <Checkbox
+                        className="mt-0.5 size-5"
+                        aria-label={`Select ${c.name}`}
+                        disabled={!able}
+                        checked={on}
+                        onCheckedChange={(v) => setSelected((x) => (v ? [...x, c.id] : x.filter((y) => y !== c.id)))}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="truncate font-medium">{c.name}</span>
+                          {showRates ? (
+                            <span className="shrink-0 text-xs tabular-nums">{rates.length === 0 ? <Badge tone="danger">No rate</Badge> : rates.length === 1 ? `${formatMoney(rates[0]!)}/h` : "Rates vary"}</span>
+                          ) : null}
+                        </span>
+                        <span className="block text-xs text-muted-foreground">
+                          {c.city ?? "City not set"}
+                          {c.sameCity ? " · same city" : ""} · {c.completedShifts} shift{c.completedShifts === 1 ? "" : "s"} worked
+                        </span>
+                        <span className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
+                          {chosenShifts.map((s) => {
+                            const x = c.perShift[s.id];
+                            if (!x) return null;
+                            const [Icon, label, cls] = cellState(x, mode);
+                            return (
+                              <span key={s.id} className={cn("inline-flex items-center gap-1 text-xs", cls)}>
+                                <Icon className="size-3.5" />
+                                {chosenShifts.length > 1 ? `${formatInZone(s.startsAt, group.timezone, "EEE d")}: ` : ""}
+                                {label}
+                              </span>
+                            );
+                          })}
+                        </span>
+                      </span>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+            <table className="hidden w-full text-sm sm:table">
               <thead className="sticky top-0 z-10 bg-card">
                 <tr className="border-b text-xs text-muted-foreground">
                   <th className="w-10 px-3 py-2">
@@ -259,19 +356,7 @@ export function OfferBuilder({
                       {chosenShifts.map((s) => {
                         const x = c.perShift[s.id];
                         if (!x) return <td key={s.id} />;
-                        const [Icon, label, cls] = x.existingStatus
-                          ? [
-                              CheckIcon,
-                              `${EXISTING_LABEL[x.existingStatus] ?? x.existingStatus}${mode === "book" && !["confirmed", "completed"].includes(x.existingStatus) ? " · will be confirmed" : ""}`,
-                              "text-muted-foreground",
-                            ]
-                          : x.conflict
-                            ? [TriangleAlertIcon, "Booked elsewhere", "text-warning"]
-                            : x.availability === "available"
-                              ? [CheckIcon, "Available", "text-success"]
-                              : x.availability === "unavailable"
-                                ? [XIcon, "Unavailable", "text-destructive"]
-                                : [CircleHelpIcon, "Not set", "text-muted-foreground"];
+                        const [Icon, label, cls] = cellState(x, mode);
                         return (
                           <td key={s.id} className="px-2 py-2">
                             <span className={cn("inline-flex items-center gap-1 text-xs", cls)} title={label}>
@@ -292,10 +377,11 @@ export function OfferBuilder({
                 })}
               </tbody>
             </table>
+            </>
           )}
         </div>
 
-        <div className="flex flex-col gap-3 border-t pt-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="sticky -bottom-4 z-20 -mx-4 flex flex-col gap-3 border-t bg-popover px-4 pt-3 pb-4 sm:static sm:mx-0 sm:flex-row sm:items-end sm:justify-between sm:p-0 sm:pt-3">
           {mode === "book" ? (
             <div className="flex flex-wrap items-end gap-3">
               <Field label="How was it agreed?" htmlFor="agreed-via">
@@ -308,7 +394,7 @@ export function OfferBuilder({
                 </NativeSelect>
               </Field>
               <Field label="Note (optional)" htmlFor="agreed-note">
-                <Input id="agreed-note" value={agreedNote} onChange={(e) => setAgreedNote(e.target.value)} maxLength={300} placeholder="e.g. Came in at 11am, agreed with Sam" className="h-9 w-72" />
+                <Input id="agreed-note" value={agreedNote} onChange={(e) => setAgreedNote(e.target.value)} maxLength={300} placeholder="e.g. Came in at 11am, agreed with Sam" className="h-9 w-full sm:w-72" />
               </Field>
             </div>
           ) : (
@@ -324,7 +410,7 @@ export function OfferBuilder({
             <p className="mt-1.5 text-[13px] text-muted-foreground">{group.timezone.replace("_", " ")} time · leave blank for no deadline</p>
           </div>
           )}
-          <div className="flex flex-col items-end gap-2">
+          <div className="flex flex-col gap-2 sm:items-end">
             {error ? <FormMessage>{error}</FormMessage> : null}
             <Button disabled={sending || offerCount === 0} onClick={send}>
               {sending
