@@ -86,9 +86,13 @@ test("staff set weekly availability and a day off", async ({ page }) => {
     { weekday: 6, s: "00:00", e: "23:59" },
   ]);
 
-  await page.getByLabel("Date", { exact: true }).fill("2026-12-24");
+  // A date in the near future (a fixed date stops working once it has passed).
+  const day = new Date(Date.now() + 10 * 86_400_000);
+  const iso = day.toLocaleDateString("en-CA", { timeZone: "America/Toronto" });
+  const label = new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" });
+  await page.getByLabel("Date", { exact: true }).fill(iso);
   await page.getByRole("button", { name: "Add date" }).click();
-  await expect(page.getByText("Thursday, Dec 24")).toBeVisible();
+  await expect(page.getByText(label)).toBeVisible();
 });
 
 test("a contractor adds their tax details (no SIN is asked for)", async ({ page }) => {

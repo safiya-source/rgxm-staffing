@@ -54,6 +54,8 @@ export const PERMISSIONS = {
   "booking.offer": { admin: A, project_manager: A, staffing_coordinator: A },
   "booking.confirm": { admin: A, project_manager: A, staffing_coordinator: A },
   "booking.override_conflict": { admin: A, project_manager: A },
+  // Book a shift that ended more than LATE_BOOKING_DAYS ago (only while its pay period is unexported).
+  "booking.late_override": { admin: A },
 
   "timesheet.view": { admin: A, project_manager: A, staffing_coordinator: A, finance: A },
   "timesheet.prepare": { admin: A, project_manager: A, staffing_coordinator: A },

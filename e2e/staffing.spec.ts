@@ -147,3 +147,82 @@ test("Book directly confirms someone straight away, without an offer", async ({ 
   const b = (await pool.query("select status, (select reason from booking_status_history h where h.booking_id = b.id) reason from bookings b where staff_id = $1 and project_id = $2", [who.id, projectId])).rows;
   expect(b).toEqual([{ status: "confirmed", reason: "Booked directly: agreed in person (Walked in this morning)" }]);
 });
+
+test("an admin can book a shift that ended over 14 days ago, with a reason, until that pay is exported", async ({ page, browser }) => {
+  const project = (await pool.query("select id from projects where code = 'DEMO-CAD-2611'")).rows[0] as { id: string };
+  const loc = (await pool.query("select id from project_locations where project_id = $1 and name = 'Toronto Eaton Centre'", [project.id])).rows[0] as { id: string };
+  const oldShift = async (daysAgo: number) => {
+    const start = new Date(Date.now() - daysAgo * 86_400_000);
+    start.setUTCHours(15, 0, 0, 0);
+    const { rows } = await pool.query(
+      `insert into shifts (project_id, location_id, role, starts_at, ends_at, timezone, headcount, rate_cents, status)
+       values ($1, $2, 'BA', $3, $4, 'America/Toronto', 2, 2500, 'open') returning id`,
+      [project.id, loc.id, start.toISOString(), new Date(start.getTime() + 6 * 3_600_000).toISOString()],
+    );
+    return { id: rows[0].id as string, date: start.toLocaleDateString("en-CA", { timeZone: "America/Toronto" }) };
+  };
+  const open = await oldShift(20);
+  const exported = await oldShift(50);
+  // A non-demo batch for the second shift's pay period that has gone to the bank.
+  const d = Number(exported.date.slice(8, 10));
+  const ym = exported.date.slice(0, 7);
+  const last = new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate();
+  const [from, to] = d <= 15 ? [`${ym}-01`, `${ym}-15`] : [`${ym}-16`, `${ym}-${last}`];
+  const admin = (await pool.query("select id from users where email = 'admin@rgxm-demo.test'")).rows[0] as { id: string };
+  const period = (await pool.query("insert into pay_periods (starts_on, ends_on, label) values ($1, $2, 'E2E') on conflict (starts_on, ends_on) do update set label = pay_periods.label returning id", [from, to])).rows[0] as { id: string };
+  const batch = (await pool.query("insert into payment_batches (reference, type, pay_period_id, status, created_by) values ($1, 'contractor', $2, 'exported', $3) returning id", [`E2E-LATE-${Date.now()}`, period.id, admin.id])).rows[0] as { id: string };
+
+  const { rows } = await pool.query(
+    `select p.id, p.first_name || ' ' || p.last_name as name from staff_profiles p
+       join staff_roles r on r.staff_id = p.id and r.role = 'BA'
+      where p.status = 'active' and p.is_demo
+        and exists (select 1 from contractor_approvals a where a.staff_id = p.id and a.revoked_at is null)
+        and not exists (select 1 from bookings b where b.staff_id = p.id and b.shift_id = $1)
+      order by p.last_name desc limit 1`,
+    [open.id],
+  );
+  const who = rows[0] as { id: string; name: string };
+  const pick = async (p: typeof page) => {
+    // The shift has ended, so its board opens straight to booking.
+    await p.getByRole("button", { name: "Book people onto this shift" }).click();
+    await p.getByLabel("Search people by name, email or phone").fill(who.name.split(" ")[0]!);
+    await p.getByRole("checkbox", { name: `Select ${who.name}` }).click();
+  };
+
+  try {
+    // A coordinator is told only an admin can do it.
+    const ctx = await browser.newContext();
+    const coord = await ctx.newPage();
+    await signInAsTeam(coord, "coordinator");
+    await coord.goto(`/dashboard/staffing/${project.id}?shift=${open.id}`);
+    await pick(coord);
+    await expect(coord.getByText("This shift ended more than 14 days ago. Only an admin can add people to it.")).toBeVisible();
+    await expect(coord.getByRole("button", { name: /^Book 1 shift/ })).toBeDisabled();
+    await ctx.close();
+
+    // An admin gives a reason and books it.
+    await signInAsTeam(page, "admin");
+    await page.goto(`/dashboard/staffing/${project.id}?shift=${open.id}`);
+    await pick(page);
+    const book = page.getByRole("button", { name: /^Book 1 shift for 1 person$/ });
+    await expect(book).toBeDisabled();
+    await page.getByLabel("Reason for booking a shift that ended more than 14 days ago").fill("Worked it; booking was missed");
+    await book.click();
+    await expect(page.getByText(/Booked 1 shift for 1 person/)).toBeVisible();
+    const h = (await pool.query("select b.status, h.reason from bookings b join booking_status_history h on h.booking_id = b.id and h.to_status = 'confirmed' where b.shift_id = $1 and b.staff_id = $2", [open.id, who.id])).rows[0];
+    expect(h.status).toBe("confirmed");
+    expect(h.reason).toMatch(/Late booking .*: Worked it; booking was missed$/);
+
+    // Once that period's pay has been exported, it can't be booked.
+    await page.goto(`/dashboard/staffing/${project.id}?shift=${exported.id}`);
+    await pick(page);
+    await expect(page.getByRole("alert").filter({ hasText: /has already been exported/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Book 1 shift/ })).toBeDisabled();
+  } finally {
+    // Batches can't be deleted; voiding takes it out of the export check.
+    await pool.query("update payment_batches set status = 'void', voided_at = now(), void_reason = 'E2E cleanup' where id = $1", [batch.id]);
+    // History is append-only: cancel the test booking and shifts so they drop off every board.
+    await pool.query("update bookings set status = 'cancelled', cancel_reason = 'E2E cleanup' where shift_id = any($1)", [[open.id, exported.id]]);
+    await pool.query("update shifts set status = 'cancelled' where id = any($1)", [[open.id, exported.id]]);
+  }
+});

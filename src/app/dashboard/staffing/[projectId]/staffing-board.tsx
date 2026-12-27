@@ -20,7 +20,18 @@ import { cn } from "@/lib/utils";
 import { bookingOpAction, bulkConfirmAction, cancelBookingAction, confirmBookingAction, confirmUnansweredAction } from "../actions";
 import { OfferBuilder } from "./offer-builder";
 
-export type GroupShift = { id: string; startsAt: string; endsAt: string; headcount: number; rateCents: number | null; status: string; confirmed: number; pending: number };
+export type GroupShift = {
+  id: string;
+  startsAt: string;
+  endsAt: string;
+  headcount: number;
+  rateCents: number | null;
+  status: string;
+  confirmed: number;
+  pending: number;
+  /** Set when the shift ended more than 14 days ago: its pay period and any exported batch covering it. */
+  late?: { periodLabel: string; exportedBatch: string | null } | null;
+};
 export type BoardRow = {
   id: string;
   shiftId: string;
@@ -40,7 +51,7 @@ export type BoardRow = {
   cancelledByStaff: boolean | null;
   lastQuestion: string | null;
 };
-type Can = { offer: boolean; confirm: boolean; override: boolean; reply: boolean; rates: boolean };
+type Can = { offer: boolean; confirm: boolean; override: boolean; lateOverride: boolean; reply: boolean; rates: boolean };
 
 const CELL: Record<string, { label: string; className: string }> = {
   offered: { label: "Offered", className: "bg-info-soft text-info" },
@@ -417,7 +428,7 @@ export function StaffingBoard({
       )}
 
       {offering ? (
-        <OfferBuilder projectId={projectId} group={group} showRates={can.rates} canBookDirectly={can.confirm} initialMode={offering} initialShiftIds={focusShiftId ? [focusShiftId] : undefined} onClose={() => setOffering(false)} />
+        <OfferBuilder projectId={projectId} group={group} showRates={can.rates} canBookDirectly={can.confirm} canBookLate={can.lateOverride} initialMode={offering} initialShiftIds={focusShiftId ? [focusShiftId] : undefined} onClose={() => setOffering(false)} />
       ) : null}
 
       <ConflictDialog state={conflict} pending={pending} onClose={() => setConflict(null)} onOverride={(reason) => conflict && confirm(conflict.bookingId, conflict.name, reason)} />

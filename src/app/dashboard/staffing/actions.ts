@@ -99,16 +99,19 @@ export async function sendOffersAction(
 /** Books people straight onto shifts when it was already agreed with them (skips offer → interested → confirm). */
 export async function bookDirectlyAction(
   projectId: string,
-  input: { shiftIds: string[]; staffIds: string[]; agreedVia: string; note?: string },
+  input: { shiftIds: string[]; staffIds: string[]; agreedVia: string; note?: string; lateReason?: string },
 ): Promise<ActionResult<{ skipped: string[] }>> {
   return runAction(async () => {
     const viewer = await authorizeProject("booking.confirm", uuid.parse(projectId));
+    // Shifts that ended more than 14 days ago: admins only, with a reason (the domain checks the pay period).
+    const lateReason = z.string().trim().max(300).optional().parse(input.lateReason) || undefined;
+    if (lateReason) await authorizeProject("booking.late_override", projectId);
     await rateLimit("offers.send", viewer.userId);
     const shiftIds = z.array(uuid).min(1).max(60).parse(input.shiftIds);
     const staffIds = z.array(uuid).min(1).max(100).parse(input.staffIds);
     const agreedVia = z.enum(b.AGREED_VIA).parse(input.agreedVia);
     const note = z.string().max(300).optional().parse(input.note);
-    const res = await guard(() => b.bookDirectly(viewer.userId, { shiftIds, staffIds, agreedVia, note, projectId }));
+    const res = await guard(() => b.bookDirectly(viewer.userId, { shiftIds, staffIds, agreedVia, note, projectId, ...(lateReason ? { lateOverride: { reason: lateReason } } : {}) }));
     kickOutbox();
     refresh(projectId);
     const reasons = [...new Set(res.skipped.map((s) => b.SKIP_REASON_LABEL[s.reason]))];
