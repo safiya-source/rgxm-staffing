@@ -58,6 +58,7 @@ export function OfferBuilder({
   group,
   showRates,
   canBookDirectly = false,
+  canBookLate = false,
   initialMode = "offer",
   initialShiftIds,
   onClose,
@@ -67,6 +68,8 @@ export function OfferBuilder({
   showRates: boolean;
   /** People with confirm rights can skip offer → interested → confirm when it was already agreed. */
   canBookDirectly?: boolean;
+  /** Admins can book shifts that ended more than 14 days ago, with a reason, until that pay is exported. */
+  canBookLate?: boolean;
   initialMode?: "offer" | "book";
   /** Pre-chosen shifts (e.g. the shift that was clicked); defaults to those with open spots. */
   initialShiftIds?: string[];
@@ -76,6 +79,7 @@ export function OfferBuilder({
   const [mode, setMode] = useState<"offer" | "book">(canBookDirectly ? initialMode : "offer");
   const [agreedVia, setAgreedVia] = useState("text");
   const [agreedNote, setAgreedNote] = useState("");
+  const [lateReason, setLateReason] = useState("");
   const [shiftIds, setShiftIds] = useState(initialShiftIds?.length ? initialShiftIds : group.shifts.filter((s) => s.confirmed < s.headcount).map((s) => s.id).concat(group.shifts.every((s) => s.confirmed >= s.headcount) ? group.shifts.map((s) => s.id) : []));
   const [q, setQ] = useState("");
   const [hideConflicts, setHideConflicts] = useState(true);
@@ -135,11 +139,17 @@ export function OfferBuilder({
   const selectedRows = rows.filter((c) => selected.includes(c.id));
   const offerCount = selectedRows.reduce((n, c) => n + offerable(c).length, 0);
 
+  // Book directly onto shifts that ended more than 14 days ago: blocked once that period's pay is
+  // exported; otherwise admins only, with a reason.
+  const lateShifts = mode === "book" ? chosenShifts.filter((s) => s.late) : [];
+  const exportedLate = lateShifts.find((s) => s.late!.exportedBatch);
+  const lateBlocked = Boolean(exportedLate) || (lateShifts.length > 0 && (!canBookLate || !lateReason.trim()));
+
   function send() {
     setError(undefined);
     if (mode === "book") {
       startSending(async () => {
-        const res = await bookDirectlyAction(projectId, { shiftIds: chosenShifts.map((s) => s.id), staffIds: selectedRows.map((c) => c.id), agreedVia, note: agreedNote });
+        const res = await bookDirectlyAction(projectId, { shiftIds: chosenShifts.map((s) => s.id), staffIds: selectedRows.map((c) => c.id), agreedVia, note: agreedNote, ...(lateShifts.length ? { lateReason } : {}) });
         if (!res.ok) return setError(res.error);
         toast.success(res.message ?? "Booked");
         for (const s of res.data?.skipped ?? []) toast.info(s);
@@ -396,6 +406,21 @@ export function OfferBuilder({
               <Field label="Note (optional)" htmlFor="agreed-note">
                 <Input id="agreed-note" value={agreedNote} onChange={(e) => setAgreedNote(e.target.value)} maxLength={300} placeholder="e.g. Came in at 11am, agreed with Sam" className="h-9 w-full sm:w-72" />
               </Field>
+              {lateShifts.length ? (
+                exportedLate ? (
+                  <p role="alert" className="w-full text-sm text-destructive">
+                    Pay for {exportedLate.late!.periodLabel} has already been exported (batch {exportedLate.late!.exportedBatch}), so people can&apos;t be added to shifts in that period.
+                  </p>
+                ) : canBookLate ? (
+                  <Field label="Reason for booking a shift that ended more than 14 days ago" htmlFor="late-reason" hint={`Pay for ${[...new Set(lateShifts.map((s) => s.late!.periodLabel))].join(", ")} hasn't been exported yet. Saved in the booking history.`} className="w-full">
+                    <Input id="late-reason" value={lateReason} onChange={(e) => setLateReason(e.target.value)} maxLength={300} placeholder="e.g. Worked the shift; booking was missed" className="h-9 w-full" />
+                  </Field>
+                ) : (
+                  <p role="alert" className="w-full text-sm text-destructive">
+                    This shift ended more than 14 days ago. Only an admin can add people to it.
+                  </p>
+                )
+              ) : null}
             </div>
           ) : (
           <div>
@@ -412,7 +437,7 @@ export function OfferBuilder({
           )}
           <div className="flex flex-col gap-2 sm:items-end">
             {error ? <FormMessage>{error}</FormMessage> : null}
-            <Button disabled={sending || offerCount === 0} onClick={send}>
+            <Button disabled={sending || offerCount === 0 || lateBlocked} onClick={send}>
               {sending
                 ? mode === "book"
                   ? "Booking…"

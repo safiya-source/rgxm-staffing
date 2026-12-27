@@ -13,6 +13,8 @@ import { getThreadMessages, listProjectThreads } from "@/server/domain/comms";
 import { getProjectHeader } from "@/server/queries/projects";
 import { getBoard, getShiftGroups } from "@/server/queries/staffing";
 import { loadProjectScopes, requireInternal, toActor } from "@/server/session";
+import { db } from "@/server/db";
+import { lateShiftStatuses, type LateShiftStatus } from "@/server/domain/late-booking";
 import { StaffingBoard } from "./staffing-board";
 import { ThreadsPanel } from "./threads-panel";
 
@@ -31,6 +33,7 @@ export default async function ProjectStaffingPage({ params, searchParams }: Page
     offer: canOnProject(actor, "booking.offer", scope),
     confirm: canOnProject(actor, "booking.confirm", scope),
     override: canOnProject(actor, "booking.override_conflict", scope),
+    lateOverride: canOnProject(actor, "booking.late_override", scope),
     reply: canOnProject(actor, "comms.manage", scope),
     rates: canAny(actor, "rates.view"),
   };
@@ -54,7 +57,12 @@ export default async function ProjectStaffingPage({ params, searchParams }: Page
   // Opened from one shift (schedule, Shifts tab): only that shift and its people, not every day.
   const group = fullGroup && focusGroup ? { ...fullGroup, shifts: fullGroup.shifts.filter((s) => s.id === focusShift) } : fullGroup;
   // Staff messages are only for the project's own team (people who can reply).
-  const [board, threads] = await Promise.all([group ? getBoard(group.shifts.map((s) => s.id)) : [], can.reply ? listProjectThreads(projectId) : Promise.resolve([])]);
+  const [board, threads, late] = await Promise.all([
+    group ? getBoard(group.shifts.map((s) => s.id)) : [],
+    can.reply ? listProjectThreads(projectId) : Promise.resolve([]),
+    // Shifts past the 14-day window: their pay period, and whether its pay has been exported.
+    group ? lateShiftStatuses(db, group.shifts.map((s) => ({ ...s, timezone: group.timezone }))) : new Map<string, LateShiftStatus>(),
+  ]);
   const openThreadId = typeof sp.thread === "string" && threads.some((t) => t.id === sp.thread) ? sp.thread : null;
   const openThread = openThreadId ? await getThreadMessages(openThreadId) : null;
 
@@ -151,7 +159,7 @@ export default async function ProjectStaffingPage({ params, searchParams }: Page
                   role: group.role,
                   locationName: group.locationName,
                   timezone: group.timezone,
-                  shifts: group.shifts.map((s) => ({ ...s, startsAt: s.startsAt.toISOString(), endsAt: s.endsAt.toISOString() })),
+                  shifts: group.shifts.map((s) => ({ ...s, startsAt: s.startsAt.toISOString(), endsAt: s.endsAt.toISOString(), late: late.get(s.id) ?? null })),
                 }}
                 rows={board.map((r) => ({
                   ...r,

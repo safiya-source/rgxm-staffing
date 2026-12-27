@@ -352,9 +352,73 @@ describe("late additions and booking directly", () => {
     expect((await b.bookDirectly(rgxm.id, { shiftIds: [s], staffIds: [p.staffId], agreedVia: "in_person" })).skipped).toEqual([{ staffId: p.staffId, shiftId: s, reason: "already_on_shift" }]);
   });
 
-  it("won't book onto shifts that ended more than 14 days ago", async () => {
+  it("won't book onto shifts that ended more than 14 days ago without an admin's reason", async () => {
     const old = await shiftAt(ago(24 * 20));
     const p = await approved();
-    await expect(b.bookDirectly(rgxm.id, { shiftIds: [old], staffIds: [p.staffId], agreedVia: "phone" })).rejects.toThrow(/more than 14 days/);
+    await expect(b.bookDirectly(rgxm.id, { shiftIds: [old], staffIds: [p.staffId], agreedVia: "phone" })).rejects.toThrow(/more than 14 days.*admin/);
+    await expect(b.bookDirectly(rgxm.id, { shiftIds: [old], staffIds: [p.staffId], agreedVia: "phone", lateOverride: { reason: "  " } })).rejects.toThrow(/Give a reason/);
+  });
+
+  describe("late override (more than 14 days after the shift)", () => {
+    // Fixed dates long past, each in its own semi-monthly pay period, so other suites' batches don't overlap.
+    const at = (iso: string) => shiftAt(new Date(iso));
+    let batchNo = 0;
+    async function exportedBatch(opts: { startsOn?: string; endsOn?: string; status?: string; itemOn?: string; staffId?: string }) {
+      const period = opts.startsOn
+        ? await one<{ id: string }>("insert into pay_periods (starts_on, ends_on, label) values ($1, $2, 'Test period') on conflict (starts_on, ends_on) do update set label = excluded.label returning id", [opts.startsOn, opts.endsOn])
+        : null;
+      const batch = await one<{ id: string; reference: string }>(
+        "insert into payment_batches (reference, type, pay_period_id, status, created_by) values ($1, 'contractor', $2, $3::batch_status, $4) returning id, reference",
+        [`LATE-TEST-${Date.now()}-${++batchNo}`, period?.id ?? null, opts.status ?? "exported", rgxm.id],
+      );
+      if (opts.itemOn) {
+        const item = await one<{ id: string }>(
+          `insert into payable_items (staff_id, project_id, service_date, category, classification, payable_minutes, rate_cents, base_cents, total_cents, calc_version, calc_inputs, status)
+           values ($1, $2, $3, 'bonus', 'contractor', 0, 0, 1000, 1000, 'test', '{}', 'exported') returning id`,
+          [opts.staffId, project.projectId, opts.itemOn],
+        );
+        await pool.query("insert into payment_batch_items (batch_id, payable_item_id, amount_cents, state) values ($1, $2, 1000, 'exported')", [batch.id, item.id]);
+      }
+      return batch;
+    }
+
+    it("lets an admin book with a reason while that pay period hasn't been exported, and records why", async () => {
+      const old = await at("2025-03-05T15:00:00Z");
+      const p = await approved();
+      const res = await b.bookDirectly(rgxm.id, { shiftIds: [old], staffIds: [p.staffId], agreedVia: "phone", lateOverride: { reason: "Worked it; booking was missed" } });
+      expect(res).toMatchObject({ created: 1, skipped: [] });
+      const row = await bookingOf(old, p.staffId);
+      expect(row.status).toBe("confirmed");
+      const h = await one<{ reason: string }>("select reason from booking_status_history where booking_id = $1 and to_status = 'confirmed'", [row.id]);
+      expect(h.reason).toMatch(/Late booking .*Worked it; booking was missed/);
+      const audit = await one<{ after: { lateShiftIds: string[] } }>("select after from audit_log where action = 'booking.direct' order by created_at desc limit 1");
+      expect(audit.after.lateShiftIds).toEqual([old]);
+    });
+
+    it("refuses once a batch for that pay period has been exported, even with a reason", async () => {
+      const old = await at("2025-04-20T15:00:00Z");
+      const p = await approved();
+      const batch = await exportedBatch({ startsOn: "2025-04-16", endsOn: "2025-04-30" });
+      await expect(b.bookDirectly(rgxm.id, { shiftIds: [old], staffIds: [p.staffId], agreedVia: "phone", lateOverride: { reason: "Missed" } })).rejects.toThrow(
+        new RegExp(`Apr 16–30, 2025 has already been exported \\(batch ${batch.reference}\\)`),
+      );
+      // A draft or approved batch for the period hasn't gone out yet, so it doesn't block; a voided export doesn't either.
+      await pool.query("update payment_batches set status = 'void' where id = $1", [batch.id]);
+      await exportedBatch({ startsOn: "2025-04-16", endsOn: "2025-04-30", status: "approved" });
+      expect((await b.bookDirectly(rgxm.id, { shiftIds: [old], staffIds: [p.staffId], agreedVia: "phone", lateOverride: { reason: "Missed" } })).created).toBe(1);
+    });
+
+    it("counts an exported batch with no pay period that paid work from that period", async () => {
+      const old = await at("2025-05-07T15:00:00Z");
+      const p = await approved();
+      await exportedBatch({ itemOn: "2025-05-02", staffId: p.staffId });
+      await expect(b.bookDirectly(rgxm.id, { shiftIds: [old], staffIds: [p.staffId], agreedVia: "phone", lateOverride: { reason: "Missed" } })).rejects.toThrow(/May 1–15, 2025 has already been exported/);
+    });
+
+    it("still books shifts inside the 14 days without a reason", async () => {
+      const recent = await shiftAt(ago(24 * 3));
+      const p = await approved();
+      expect((await b.bookDirectly(rgxm.id, { shiftIds: [recent], staffIds: [p.staffId], agreedVia: "phone" })).created).toBe(1);
+    });
   });
 });
