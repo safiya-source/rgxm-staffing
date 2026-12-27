@@ -3,7 +3,7 @@
 // then checks and files it. Where direct upload isn't available (local development), the form is
 // sent to the app as before. `form` must hold the file under "file" plus any other fields.
 
-type Target = { for: "project" | "document" | "receipt"; id?: string };
+type Target = { for: "project" | "document" | "receipt" | "project_receipt"; id?: string };
 
 /** Under Vercel's ~4.5 MB request limit, with room for the other form fields. */
 const SMALL_ENOUGH_FOR_APP = 4 * 1024 * 1024;
