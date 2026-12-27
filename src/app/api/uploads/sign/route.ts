@@ -1,6 +1,6 @@
 // A one-time link for the browser to upload a file straight to storage, so large files (over the
 // ~4.5 MB request limit on Vercel) don't pass through the app. The file is then checked and filed
-// by the normal upload route (documents, versions, receipts), which only accepts staged files under
+// by the normal upload route (documents, versions, receipts, receipts RGXM records), which only accepts staged files under
 // the same project or contractor. Returns { direct: false } where direct upload isn't available.
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -12,7 +12,7 @@ import { authorizeProject, ForbiddenError, getViewer } from "@/server/session";
 import { assertSameSite, createDirectUpload, json, type UploadScope } from "../../upload-helpers";
 
 const bodySchema = z.object({
-  for: z.enum(["project", "document", "receipt"]),
+  for: z.enum(["project", "document", "receipt", "project_receipt"]),
   id: z.string().uuid().optional(),
   fileName: z.string().min(1).max(300),
   size: z.number().int().positive(),
@@ -37,7 +37,8 @@ export async function POST(request: Request) {
         if (!doc) return json(404, { error: "Not found" });
         projectId = doc.projectId;
       }
-      const viewer = await authorizeProject("comms.manage", projectId);
+      // Receipts RGXM records for a contractor need the allowances permission, not the comms one.
+      const viewer = await authorizeProject(body.for === "project_receipt" ? "compensation.record" : "comms.manage", projectId);
       scope = `project:${projectId}`;
       userId = viewer.userId;
     }

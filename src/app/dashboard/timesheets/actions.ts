@@ -202,3 +202,21 @@ export async function addBonusAction(bookingId: string, input: { amount: string;
     return { ok: true, message: "Bonus recorded. It's waiting for approval under the project's Allowances & bonuses, then it's paid with their next payment." };
   });
 }
+
+export async function addMileageAction(bookingId: string, input: { km: string; tripDate: string; purpose: string }): Promise<ActionResult> {
+  return runAction(async () => {
+    const ctx = await bookingContext(bookingId);
+    const viewer = await authorizeProject("compensation.record", ctx.projectId);
+    const [b] = await db.select({ staffId: bookings.staffId }).from(bookings).where(eq(bookings.id, uuid.parse(bookingId)));
+    try {
+      await recordCompensation(viewer.userId, ctx.projectId, { category: "mileage", staffId: b!.staffId, bookingId, km: input.km.trim(), tripDate: input.tripDate, businessPurpose: input.purpose });
+    } catch (err) {
+      if (err instanceof CompensationError) throw new UserFacingError(err.message);
+      if (err instanceof z.ZodError) throw new UserFacingError(err.issues[0]?.message ?? "Check the mileage.");
+      throw err;
+    }
+    refresh(bookingId);
+    revalidatePath(`/dashboard/projects/${ctx.projectId}/compensation`);
+    return { ok: true, message: "Mileage recorded. It's waiting for approval under the project's Allowances & bonuses, then it's paid with their next payment." };
+  });
+}
