@@ -36,6 +36,9 @@ describe("permission matrix", () => {
     ["project_manager", "payments.manage", false],
     ["project_manager", "rates.edit", false],
     ["project_manager", "users.manage", false],
+    ["project_manager", "booking.late_override", false],
+    ["staffing_coordinator", "booking.late_override", false],
+    ["finance", "booking.late_override", false],
   ] as const)("%s → %s = %s", (role, permission, expected) => {
     expect(canAny({ userId: "u", roles: [role] }, permission)).toBe(expected);
   });

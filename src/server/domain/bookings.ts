@@ -20,6 +20,7 @@ import {
 import { enqueue } from "@/server/notify/outbox";
 import { getOrCreateThread, postMessage } from "./comms";
 import { ACTIVE_STATUSES, assertTransition, BookingTransitionError, resolveRate, type Actor, type BookingStatus } from "./booking-rules";
+import { LATE_BOOKING_DAYS, lateBookingCutoff, lateShiftStatuses } from "./late-booking";
 import { bookingBlockers } from "./onboarding";
 
 export class BookingError extends Error {}
@@ -112,9 +113,7 @@ export const SKIP_REASON_LABEL: Record<SkipReason, string> = {
   not_ready: "hasn't finished onboarding (contractor approval or agreements)",
 };
 
-/** People can be added up to this long after a shift ends (hired on the spot, entered afterwards). */
-export const LATE_BOOKING_DAYS = 14;
-const lateBookingCutoff = () => new Date(Date.now() - LATE_BOOKING_DAYS * 24 * 60 * 60 * 1000);
+export { LATE_BOOKING_DAYS } from "./late-booking";
 
 /**
  * Sends offers for one or more shifts to one or more people. Offers are only invitations to
@@ -262,19 +261,21 @@ const AGREED_VIA_PHRASE: Record<AgreedVia, string> = { text: "by text message", 
  * agreed it with them (by text, in person, …). Same checks as a confirmation (active, qualified,
  * rate, capacity, overlaps, onboarding); anyone who fails one is skipped with the reason. Works for
  * shifts that have started or ended (up to LATE_BOOKING_DAYS ago) so on-the-spot hires can be added
- * afterwards. Each booking records how it was agreed. Someone with an open offer on the shift (offered,
+ * afterwards. Older shifts need lateOverride (an admin's reason, checked by the caller's permission)
+ * and are refused once pay for their period has been exported. Each booking records how it was agreed. Someone with an open offer on the shift (offered,
  * interested, waiting) has that offer confirmed directly, since RGXM has agreed it with them.
  */
 export async function bookDirectly(
   actorId: string,
-  input: { shiftIds: string[]; staffIds: string[]; agreedVia: AgreedVia; note?: string | null; projectId?: string },
+  input: { shiftIds: string[]; staffIds: string[]; agreedVia: AgreedVia; note?: string | null; projectId?: string; lateOverride?: { reason: string } },
 ) {
   if (!input.shiftIds.length) throw new BookingError("Choose at least one shift.");
   if (!input.staffIds.length) throw new BookingError("Choose at least one person.");
   if (input.staffIds.length > 100) throw new BookingError("Book at most 100 people at a time.");
   if (!(AGREED_VIA as readonly string[]).includes(input.agreedVia)) throw new BookingError("Say how it was agreed.");
   const note = input.note?.trim().slice(0, 300) || null;
-  const reason = `Booked directly: agreed ${AGREED_VIA_PHRASE[input.agreedVia]}${note ? ` (${note})` : ""}`;
+  const lateReason = input.lateOverride?.reason.trim().slice(0, 300) || null;
+  if (input.lateOverride && !lateReason) throw new BookingError("Give a reason for booking a shift that ended more than 14 days ago.");
 
   try {
     return await db.transaction(async (tx) => {
@@ -285,8 +286,17 @@ export async function bookDirectly(
       if (input.projectId && !projectIds.has(input.projectId)) throw new BookingError("Those shifts aren't part of this project.");
       for (const s of shiftRows) {
         if (!["open", "filled", "live"].includes(s.status)) throw new BookingError(`Only published shifts can be booked (one is ${s.status}).`);
-        if (s.endsAt < lateBookingCutoff()) throw new BookingError(`One of the shifts ended more than ${LATE_BOOKING_DAYS} days ago.`);
       }
+      const late = await lateShiftStatuses(tx, shiftRows);
+      for (const status of late.values()) {
+        if (status.exportedBatch) {
+          throw new BookingError(`Pay for ${status.periodLabel} has already been exported (batch ${status.exportedBatch}), so people can't be added to shifts in that period.`);
+        }
+      }
+      if (late.size && !lateReason) {
+        throw new BookingError(`One of the shifts ended more than ${LATE_BOOKING_DAYS} days ago. An admin can still book it, with a reason, until pay for that period is exported.`);
+      }
+      const reason = `Booked directly: agreed ${AGREED_VIA_PHRASE[input.agreedVia]}${note ? ` (${note})` : ""}${late.size ? `. Late booking (more than ${LATE_BOOKING_DAYS} days after the shift): ${lateReason}` : ""}`;
       const projectId = shiftRows[0]!.projectId;
       const staffIds = [...new Set(input.staffIds)];
       const people = await tx.select({ id: staffProfiles.id, status: staffProfiles.status }).from(staffProfiles).where(inArray(staffProfiles.id, staffIds));
@@ -360,7 +370,7 @@ export async function bookDirectly(
         if (filled >= s.headcount && s.status === "open") await tx.update(shifts).set({ status: "filled" }).where(eq(shifts.id, s.id));
       }
       await recordAudit(
-        { actorId, action: "booking.direct", entityType: "shift", projectId, after: { shiftIds: input.shiftIds, booked: created.length, skipped: skipped.length, agreedVia: input.agreedVia }, reason },
+        { actorId, action: "booking.direct", entityType: "shift", projectId, after: { shiftIds: input.shiftIds, booked: created.length, skipped: skipped.length, agreedVia: input.agreedVia, ...(late.size ? { lateShiftIds: [...late.keys()] } : {}) }, reason },
         tx,
       );
       return { created: created.length, people: new Set(created.map((c) => c.staffId)).size, skipped };
@@ -492,7 +502,7 @@ export async function confirmBooking(actorId: string, bookingId: string, opts: {
       const [s] = await tx.select().from(shifts).where(eq(shifts.id, b.shiftId)).for("update");
       if (!s || s.status === "cancelled") throw new BookingError("This shift has been cancelled.");
       if (s.status === "completed") throw new BookingError("This shift is completed.");
-      if (s.endsAt < lateBookingCutoff()) throw new BookingError(`This shift ended more than ${LATE_BOOKING_DAYS} days ago.`);
+      if (s.endsAt < lateBookingCutoff()) throw new BookingError(`This shift ended more than ${LATE_BOOKING_DAYS} days ago. An admin can still add people with Book directly, until pay for that period is exported.`);
       const [{ n }] = (await tx
         .select({ n: count() })
         .from(bookings)
