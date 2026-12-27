@@ -252,3 +252,111 @@ test("Timesheets list: Edit opens the adjust card and Approve approves that row"
   const t = (await pool.query("select status, payable_minutes from timesheets where booking_id = $1", [booking])).rows[0];
   expect(t).toEqual({ status: "approved", payable_minutes: 240 });
 });
+
+test("RGXM adds mileage and a reimbursement from a receipt on the timesheet", async ({
+  page,
+}) => {
+  const { rows } = await pool.query(
+    `select b.id, b.staff_id, b.project_id from bookings b join projects p on p.id = b.project_id
+      where p.code = 'DEMO-ORE-2610' and b.status in ('confirmed', 'completed') order by b.starts_at limit 1`,
+  );
+  const booking = rows[0] as {
+    id: string;
+    staff_id: string;
+    project_id: string;
+  };
+  // Mileage on at $0.73/km for this test; the project's own setting is put back afterwards.
+  const before = (
+    await pool.query(
+      "select mileage_enabled, mileage_rate from project_compensation_settings where project_id = $1",
+      [booking.project_id],
+    )
+  ).rows[0] as { mileage_enabled: boolean; mileage_rate: string } | undefined;
+  await pool.query(
+    `insert into project_compensation_settings (project_id, mileage_enabled, mileage_rate) values ($1, true, 0.73)
+     on conflict (project_id) do update set mileage_enabled = true, mileage_rate = 0.73`,
+    [booking.project_id],
+  );
+  try {
+    const startedAt = new Date();
+    await signInAsTeam(page, "coordinator");
+    await page.goto(`/dashboard/timesheets/${booking.id}`);
+    const card = page.locator("#extras");
+    await expect(
+      card.getByText("Mileage & expenses for this shift"),
+    ).toBeVisible();
+
+    await card.getByLabel("Kilometres").fill("12.5");
+    await expect(
+      card.getByText(/\$0\.73\/km on this project · \$9\.1\d/),
+    ).toBeVisible();
+    await card
+      .getByLabel("Business purpose")
+      .fill("Drove samples from the warehouse");
+    await card.getByRole("button", { name: "Add mileage" }).click();
+    await expect(page.getByText(/Mileage recorded/)).toBeVisible();
+    await expect(
+      card
+        .getByRole("list", { name: "Recorded for this shift" })
+        .getByText("12.5 km · Drove samples from the warehouse").first(),
+    ).toBeVisible();
+
+    await card.getByLabel("Total paid ($)").fill("18.20");
+    await card.getByLabel("Store or vendor").fill("Shoppers");
+    await card
+      .getByLabel("What was it for?")
+      .fill("Batteries for the demo scale");
+    const png = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from("receipt"),
+    ]);
+    await card
+      .getByLabel("Receipt")
+      .setInputFiles({
+        name: "receipt.png",
+        mimeType: "image/png",
+        buffer: png,
+      });
+    await card.getByRole("button", { name: "Add reimbursement" }).click();
+    await expect(page.getByText(/Reimbursement recorded/)).toBeVisible();
+    const list = card.getByRole("list", { name: "Recorded for this shift" });
+    await expect(list.getByText("Reimbursement · $18.20").first()).toBeVisible();
+    await expect(
+      list.getByRole("link", { name: "View receipt" }).first(),
+    ).toBeVisible();
+    await expect(
+      card.getByRole("link", { name: "Approve on Allowances & bonuses →" }),
+    ).toBeVisible();
+
+    const items = (
+      await pool.query(
+        "select category, amount_cents::int, status, staff_id from compensation_items where booking_id = $1 and category in ('mileage', 'reimbursement') and requested_at >= $2 order by category",
+        [booking.id, startedAt],
+      )
+    ).rows;
+    expect(items).toEqual([
+      expect.objectContaining({
+        category: "mileage",
+        status: "pending",
+        staff_id: booking.staff_id,
+      }),
+      {
+        category: "reimbursement",
+        amount_cents: 1820,
+        status: "pending",
+        staff_id: booking.staff_id,
+      },
+    ]);
+  } finally {
+    if (before)
+      await pool.query(
+        "update project_compensation_settings set mileage_enabled = $2, mileage_rate = $3 where project_id = $1",
+        [booking.project_id, before.mileage_enabled, before.mileage_rate],
+      );
+    else
+      await pool.query(
+        "delete from project_compensation_settings where project_id = $1",
+        [booking.project_id],
+      );
+  }
+});

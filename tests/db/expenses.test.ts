@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/server/db";
 import { decideCompensation, listCompensation } from "@/server/domain/compensation";
-import { myExpenses, receiptFor, submitExpense } from "@/server/domain/expenses";
+import { extrasForBooking, myExpenses, receiptFor, recordReimbursementForStaff, submitExpense } from "@/server/domain/expenses";
 import { book, makeProject, makeShift, makeUser, one, pool } from "./fixtures";
 
 // A minimal valid PNG header is enough for the upload check.
@@ -76,5 +76,41 @@ describe("expense reimbursements", () => {
     expect(p.description).toMatch(/Staples · Ice for the cooler .*no GST\/HST/);
     const listed = (await listCompensation(project.projectId)).find((i) => i.id === id);
     expect(listed).toMatchObject({ category: "reimbursement", vendor: "Staples", hasReceipt: true, status: "approved" });
+  });
+
+  describe("recorded by RGXM from a receipt the contractor sent", () => {
+    const forStaff = () => ({ bookingId, purchaseDate: "2026-11-01", amount: "18.20", vendor: "Shoppers", description: "Batteries for the demo scale" });
+
+    it("records it against their shift, pending approval, and approval repays it at cost", async () => {
+      const id = await recordReimbursementForStaff(admin.id, project.projectId, forStaff(), receipt);
+      const row = await one<{ staff_id: string; booking_id: string; category: string; amount_cents: number; status: string; requested_by: string; receipt_key: string }>(
+        "select staff_id, booking_id, category, amount_cents::int, status, requested_by, receipt_key from compensation_items where id = $1",
+        [id],
+      );
+      // It's the contractor's claim (their receipt folder, their pay), entered by the RGXM user.
+      expect(row).toMatchObject({ staff_id: me.staffId, booking_id: bookingId, category: "reimbursement", amount_cents: 1820, status: "pending", requested_by: admin.id });
+      expect(row.receipt_key).toMatch(new RegExp(`^receipts/${me.staffId}/`));
+      expect((await myExpenses(me.staffId)).map((e) => e.id)).toContain(id);
+      expect((await extrasForBooking(bookingId)).find((x) => x.id === id)).toMatchObject({ category: "reimbursement", vendor: "Shoppers", hasReceipt: true, status: "pending" });
+      const audit = await one<{ actor_id: string }>("select actor_id from audit_log where action = 'expense.record_for_staff' and entity_id = $1", [id]);
+      expect(audit.actor_id).toBe(admin.id);
+      // RGXM entered it, so nobody needs a "submitted an expense" notification.
+      expect((await one<{ n: number }>("select count(*)::int n from outbox_events where type = 'expense.submitted' and payload->>'itemId' = $1", [id])).n).toBe(0);
+
+      const payable = await decideCompensation(admin.id, id, { approve: true });
+      const p = await one<{ total_cents: number; tax_cents: number; staff_id: string }>("select total_cents::int, tax_cents::int, staff_id from payable_items where id = $1", [payable!.id]);
+      expect(p).toEqual({ total_cents: 1820, tax_cents: 0, staff_id: me.staffId });
+    });
+
+    it("refuses shifts on other projects or that aren't confirmed, and the same receipt checks", async () => {
+      const other = await makeProject();
+      await expect(recordReimbursementForStaff(admin.id, other.projectId, forStaff(), receipt)).rejects.toThrow(/this contractor's shifts on this project/);
+      const shift = await makeShift(project, "2026-11-02T14:00:00Z", "2026-11-02T22:00:00Z");
+      const offered = (await book(shift.id, me.staffId, { status: "offered" })).id;
+      await expect(recordReimbursementForStaff(admin.id, project.projectId, { ...forStaff(), bookingId: offered }, receipt)).rejects.toThrow(/confirmed or completed/);
+      await expect(recordReimbursementForStaff(admin.id, project.projectId, { ...forStaff(), purchaseDate: "2099-01-01" }, receipt)).rejects.toThrow(/future/);
+      await expect(recordReimbursementForStaff(admin.id, project.projectId, { ...forStaff(), amount: "6000" }, receipt)).rejects.toThrow(/\$5,000/);
+      await expect(recordReimbursementForStaff(admin.id, project.projectId, forStaff(), { name: "notes.docx", data: Buffer.from("PK..") })).rejects.toThrow(/photo .* or a PDF/);
+    });
   });
 });

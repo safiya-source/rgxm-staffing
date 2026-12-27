@@ -353,7 +353,8 @@ describe("late additions and booking directly", () => {
   });
 
   it("won't book onto shifts that ended more than 14 days ago without an admin's reason", async () => {
-    const old = await shiftAt(ago(24 * 20));
+    // A fixed date long past: a recent one can fall in a pay period other suites export.
+    const old = await shiftAt(new Date("2025-02-05T15:00:00Z"));
     const p = await approved();
     await expect(b.bookDirectly(rgxm.id, { shiftIds: [old], staffIds: [p.staffId], agreedVia: "phone" })).rejects.toThrow(/more than 14 days.*admin/);
     await expect(b.bookDirectly(rgxm.id, { shiftIds: [old], staffIds: [p.staffId], agreedVia: "phone", lateOverride: { reason: "  " } })).rejects.toThrow(/Give a reason/);

@@ -10,6 +10,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import type { ActionResult } from "@/lib/action-result";
 import { formatMinutes } from "@/lib/format";
+import { ShiftExtras, type ExtraItem } from "./shift-extras";
 import { addBonusAction, adjustTimesAction, approveAction, changeRateAction, correctAction, markNoShowAction, recordAttendanceAction, sendBackAction } from "../actions";
 
 type Props = {
@@ -26,6 +27,9 @@ type Props = {
   isOwn: boolean;
   /** Rate and bonus changes for this shift (people who can see rates and record compensation). */
   pay?: { rateCents: number | null } | null;
+  /** Mileage and reimbursements for this shift (people who can record compensation). */
+  extras?: { projectId: string; mileageRate: string | null; items: ExtraItem[] } | null;
+  today: string;
 };
 
 const hm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
@@ -211,6 +215,8 @@ export function TimesheetActions(p: Props) {
           </CardContent>
         </Card>
       ) : null}
+
+      {p.extras ? <ShiftExtras bookingId={p.bookingId} projectId={p.extras.projectId} shiftDate={p.shiftDate} today={p.today} mileageRate={p.extras.mileageRate} items={p.extras.items} /> : null}
 
       {p.can.prepare && !approved && p.shiftStarted ? (
         <Card>

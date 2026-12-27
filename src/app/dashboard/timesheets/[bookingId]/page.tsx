@@ -10,6 +10,8 @@ import { FIELD_ROLE_NAMES, type FieldRole } from "@/lib/roles";
 import { utcToZoned } from "@/lib/time";
 import { canAny, canOnProject } from "@/server/authz/permissions";
 import { FLAG_LABEL, TIMESHEET_STATUS_LABEL, workedMinutes, type Flag, type TimesheetStatus } from "@/server/domain/attendance-rules";
+import { getCompensationSettings } from "@/server/domain/compensation";
+import { extrasForBooking } from "@/server/domain/expenses";
 import { getTimesheetDetail } from "@/server/queries/timesheets";
 import { loadProjectScopes, requireInternal, toActor } from "@/server/session";
 import { TimesheetActions } from "./timesheet-actions";
@@ -40,6 +42,8 @@ export default async function TimesheetPage({ params }: PageProps<"/dashboard/ti
   const status = (t?.status ?? "not_started") as TimesheetStatus;
   const worked = t?.workedStart && t?.workedEnd ? workedMinutes(t.workedStart, t.workedEnd, t.breakMinutes) : null;
   const showRates = canAny(actor, "rates.view");
+  const canRecordExtras = canOnProject(actor, "compensation.record", scope) && ["confirmed", "completed"].includes(d.booking.status);
+  const [comp, extras] = canRecordExtras ? await Promise.all([getCompensationSettings(d.booking.projectId), extrasForBooking(bookingId)]) : [null, []];
 
   return (
     <>
@@ -229,12 +233,18 @@ export default async function TimesheetPage({ params }: PageProps<"/dashboard/ti
             correct: canOnProject(actor, "timesheet.correct_after_approval", scope),
             noShow: canOnProject(actor, "booking.confirm", scope),
           }}
-          pay={
-            showRates && canOnProject(actor, "compensation.record", scope) && ["confirmed", "completed"].includes(d.booking.status)
-              ? { rateCents: d.booking.agreedRateCents ?? null }
+          pay={showRates && canRecordExtras ? { rateCents: d.booking.agreedRateCents ?? null } : null}
+          extras={
+            canRecordExtras && comp
+              ? {
+                  projectId: d.booking.projectId,
+                  mileageRate: comp.mileageEnabled ? comp.mileageRate : null,
+                  items: extras.map((x) => ({ ...x, quantity: x.quantity ?? null })),
+                }
               : null
           }
           isOwn={d.staffUserId === viewer.userId}
+          today={utcToZoned(new Date(), tz).date}
         />
       </div>
     </>
